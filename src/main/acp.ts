@@ -1,4 +1,4 @@
-import { spawn } from 'child_process'
+import { execFileSync, spawn } from 'child_process'
 import readline from 'readline'
 import { onlyMcpServers, toAcpMcpServers } from '../shared/mcp'
 import { agentToolRule, conductorRule, conductorWorkerModel } from '../shared/conductor'
@@ -70,6 +70,7 @@ import { readGrokPlan } from './sessions'
 import { envFingerprint, onSecretsChanged, secretEnv, secretScopes } from './secrets'
 import { agentProviders, clampEffort, onProvidersChanged, providerModelEfforts } from './providers'
 import { startWorkbenchAgent } from './workbenchAgent'
+import { descendantPids, sessionsToClose } from './sessionLimits'
 
 type JsonRpc = {
   jsonrpc?: string
@@ -382,6 +383,21 @@ const sessionConns = new Map<string, Conn>()
 /** The chat of each session, for the model that chat runs on. */
 const sessionChatIds = new Map<string, string>()
 
+/**
+ * A live session keeps a process of its own inside its agent: Claude Code's, with its MCP servers. One
+ * idle this long is closed, and at most this many stay live. A closed one loads again on its next turn.
+ */
+const SESSION_IDLE_MS = 15 * 60_000
+const MAX_LIVE_SESSIONS = 8
+const SESSION_SWEEP_MS = 60_000
+/** When each session last had a prompt, an update, or was opened or loaded. */
+const sessionActive = new Map<string, number>()
+/** Sessions being closed. Loading one waits for that, so the close cannot end the loaded session. */
+const closingSessions = new Map<string, Promise<unknown>>()
+let sessionSweep: ReturnType<typeof setInterval> | null = null
+/** What the app knows a session is doing besides waiting on its agent, such as a turn or a background task. */
+let sessionBusy: (sessionId: string) => boolean = () => false
+
 /** Claude Code's ExitPlanMode arrives as a permission request with these option ids. */
 const CLAUDE_EXIT_PLAN_OPTION = 'exit-plan-'
 const CLAUDE_EXIT_PLAN_APPROVE = 'exit-plan-default'
@@ -586,6 +602,7 @@ function request<T>(conn: Conn, method: string, params: unknown, timeoutMs: numb
           }, timeoutMs)
         : null
     const record = params && typeof params === 'object' ? (params as { sessionId?: unknown }) : null
+    if (typeof record?.sessionId === 'string') sessionActive.set(record.sessionId, Date.now())
     conn.pending.set(id, {
       resolve: (value) => resolve(value as T),
       reject,
@@ -886,6 +903,7 @@ function handleIncomingRequest(conn: Conn, message: JsonRpc): boolean {
   if (message.method && SESSION_UPDATE_METHODS.has(message.method)) {
     const params = message.params as SessionUpdate | undefined
     if (params?.sessionId) {
+      sessionActive.set(params.sessionId, Date.now())
       noteToolCallName(params.update)
       if (params.update?.sessionUpdate === 'turn_completed') {
         noteTurnCompleted(params.sessionId)
@@ -906,6 +924,7 @@ function handleIncomingRequest(conn: Conn, message: JsonRpc): boolean {
   // Claude Code's raw messages asked for in `sessionRules`: all go to the SDK listeners, a background agent's end also to the task listeners.
   if (message.method === '_claude/sdkMessage') {
     const params = message.params as { sessionId?: string; message?: { subtype?: string } } | undefined
+    if (params?.sessionId) sessionActive.set(params.sessionId, Date.now())
     if (params?.sessionId) for (const listener of SDK_LISTENERS) listener(params.sessionId, params.message)
     if (params?.sessionId && params.message?.subtype === 'task_notification') {
       for (const listener of TASK_LISTENERS) listener(params.sessionId, params.message)
@@ -1063,6 +1082,7 @@ function releaseAgentState(conn: Conn, reason: string): void {
   for (const sessionId of sessions) {
     acpSessionModes.delete(sessionId)
     acpSessionCommands.delete(sessionId)
+    sessionActive.delete(sessionId)
     for (const listener of SDK_LISTENERS) listener(sessionId, NO_BACKGROUND_TASKS)
     if (connForSession(sessionId) === conn) {
       sessionAgents.delete(sessionId)
@@ -1149,6 +1169,7 @@ export async function ensureAgent(
   env?: ProcEnv | null
 ): Promise<void> {
   const conn = connFor(agent, pluginDir, env)
+  startSessionSweep()
   if (conn.ready) return conn.ready
   let child: AgentProcess | null = null
   const ready = (async () => {
@@ -1410,11 +1431,14 @@ function readClaudeOptions(configOptions: unknown): ClaudeOptions | null {
 // A session that never gets a prompt, kept only to read what Claude Code offers.
 // Without a prompt it writes no transcript, so it never shows up as a chat.
 let claudeProbe: Promise<string> | null = null
+/** The probe's session once it is open. It is closed when idle, like a chat's, and opened again when needed. */
+let claudeProbeId: string | null = null
 let claudeProbeQueue: Promise<unknown> = Promise.resolve()
 const claudeOptionsCache = new Map<string, ClaudeOptions>()
 
 function resetClaudeOptions(): void {
   claudeProbe = null
+  claudeProbeId = null
   claudeOptionsCache.clear()
 }
 
@@ -1437,6 +1461,8 @@ export function getClaudeOptions(model: string): Promise<ClaudeOptions | null> {
           30_000
         ).then((result) => {
           sessionAgents.set(result.sessionId, 'claude')
+          claudeProbeId = result.sessionId
+          sessionActive.set(result.sessionId, Date.now())
           const options = readClaudeOptions(result.configOptions)
           if (options) claudeOptionsCache.set('default', options)
           return result.sessionId
@@ -1589,12 +1615,14 @@ export async function newSession(
   const env = await grokProcEnv(agent, chatId)
   await ensureAgent(agent, pluginDir, env)
   const conn = connFor(agent, pluginDir, env)
+  closeUnusedSessions(1)
   const result = await request<{
     sessionId: string
     modes?: { currentModeId?: string; availableModes?: SessionMode[] }
   }>(conn, 'session/new', await sessionConfig(agent, cwd, extraRules, chatId, pluginDir), 30_000)
   bindSession(result.sessionId, conn)
   rememberModes(result.sessionId, result)
+  sessionActive.set(result.sessionId, Date.now())
   conn.liveSessions.add(result.sessionId)
   await applySessionSettings(agent, result.sessionId, chatId)
   return result.sessionId
@@ -1608,9 +1636,11 @@ export async function loadSession(
   chatId?: string,
   pluginDir?: string | null
 ): Promise<void> {
+  await closingSessions.get(sessionId)
   const env = await grokProcEnv(agent, chatId)
   await ensureAgent(agent, pluginDir, env)
   const conn = connFor(agent, pluginDir, env)
+  closeUnusedSessions(hasLiveSession(sessionId) ? 0 : 1, sessionId)
   const previous = sessionAgents.has(sessionId) ? connForSession(sessionId) : null
   bindSession(sessionId, conn)
   leavePreviousConn(sessionId, previous, conn)
@@ -1623,6 +1653,7 @@ export async function loadSession(
     60_000
   )
   rememberModes(sessionId, result)
+  sessionActive.set(sessionId, Date.now())
   conn.liveSessions.add(sessionId)
   await applySessionSettings(agent, sessionId, chatId)
 }
@@ -1637,7 +1668,75 @@ export async function closeSession(sessionId: string): Promise<void> {
   if (!conn.proc || !conn.liveSessions.has(sessionId)) return
   conn.liveSessions.delete(sessionId)
   for (const listener of SDK_LISTENERS) listener(sessionId, NO_BACKGROUND_TASKS)
-  await request(conn, 'session/close', { sessionId }, 10_000).catch(() => {})
+  const closed = request(conn, 'session/close', { sessionId }, 10_000).catch(() => {})
+  sessionActive.delete(sessionId)
+  closingSessions.set(sessionId, closed)
+  await closed
+  if (closingSessions.get(sessionId) === closed) closingSessions.delete(sessionId)
+}
+
+/** How the app tells whether a session is doing work only it knows of. Closing a busy session would lose that work. */
+export function setSessionBusyCheck(check: (sessionId: string) => boolean): void {
+  sessionBusy = check
+}
+
+/** A request on the session waits for its agent, a plan waits for the user, or the app has work running in it. */
+function sessionIsBusy(sessionId: string): boolean {
+  const conn = connForSession(sessionId)
+  for (const waiter of conn.pending.values()) if (waiter.sessionId === sessionId) return true
+  for (const item of pendingExits.values()) if (item.sessionId === sessionId) return true
+  return sessionBusy(sessionId)
+}
+
+/** Closes a session nothing runs in any more, such as an unattended run's once it is done. A busy one is left to the idle sweep. */
+export async function closeSessionIfIdle(sessionId: string): Promise<void> {
+  if (!hasLiveSession(sessionId) || sessionIsBusy(sessionId)) return
+  await closeSession(sessionId)
+}
+
+/**
+ * Close the live sessions idle too long, and the least recently used ones beyond the cap with
+ * `incoming` more about to open. `keep` is the session about to load, which is never closed for it.
+ */
+function closeUnusedSessions(incoming = 0, keep?: string): void {
+  const now = Date.now()
+  const live = [...conns.values()].flatMap((conn) => (conn.proc ? [...conn.liveSessions] : []))
+  const busy = new Set(live.filter((sessionId) => sessionId === keep || sessionIsBusy(sessionId)))
+  const sessions = live.map((sessionId) => {
+    if (!sessionActive.has(sessionId)) sessionActive.set(sessionId, now)
+    return { id: sessionId, lastActive: sessionActive.get(sessionId) as number }
+  })
+  const limits = { idleMs: SESSION_IDLE_MS, max: MAX_LIVE_SESSIONS, incoming }
+  for (const sessionId of sessionsToClose(sessions, busy, now, limits)) void closeSession(sessionId)
+}
+
+/** The probe session closes once idle too. The models it read stay known; a later miss opens a new one. */
+function closeIdleClaudeProbe(now: number): void {
+  const sessionId = claudeProbeId
+  if (!sessionId || !claudeConn.proc || sessionIsBusy(sessionId)) return
+  if (now - (sessionActive.get(sessionId) ?? now) < SESSION_IDLE_MS) return
+  claudeProbe = null
+  claudeProbeId = null
+  sessionAgents.delete(sessionId)
+  sessionActive.delete(sessionId)
+  void request(claudeConn, 'session/close', { sessionId }, 10_000).catch(() => {})
+}
+
+function sweepSessions(): void {
+  closeUnusedSessions()
+  const now = Date.now()
+  closeIdleClaudeProbe(now)
+  // Activity of sessions that are no longer live, such as late updates of a closed one.
+  const live = new Set([...conns.values()].flatMap((conn) => [...conn.liveSessions]))
+  for (const sessionId of [...sessionActive.keys()]) {
+    if (!live.has(sessionId) && sessionId !== claudeProbeId) sessionActive.delete(sessionId)
+  }
+}
+
+function startSessionSweep(): void {
+  if (sessionSweep) return
+  sessionSweep = setInterval(sweepSessions, SESSION_SWEEP_MS)
+  sessionSweep.unref()
 }
 
 export function hasLiveSession(sessionId: string): boolean {
@@ -1808,7 +1907,29 @@ export function hasOtherActivePrompts(sessionId: string): boolean {
 
 /** Kill every agent process, for quitting. */
 export function stopAgents(): void {
+  if (sessionSweep) clearInterval(sessionSweep)
+  sessionSweep = null
+  // What the agents started goes too: Claude Code's processes and the MCP servers of each. Read before
+  // the kill, which leaves them without a parent to find them by.
+  const roots = [...conns.values()].flatMap((conn) => (conn.proc?.pid ? [conn.proc.pid] : []))
+  const below = roots.length > 0 ? agentDescendants(roots) : []
   for (const key of conns.keys()) abortAgent(key)
+  for (const pid of below) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
+}
+
+/** Every process below the agent processes. Synchronous, for quitting. */
+function agentDescendants(roots: number[]): number[] {
+  try {
+    return descendantPids(execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5_000 }), roots)
+  } catch {
+    return []
+  }
 }
 
 /**

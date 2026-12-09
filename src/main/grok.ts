@@ -51,6 +51,7 @@ import {
   sessionNeedsReload,
   sessionSupportsSteering,
   setAcpSessionMode,
+  setSessionBusyCheck,
   steerSession,
   stopIdleAgentProcesses,
   type AgentKey,
@@ -73,7 +74,7 @@ import {
   readSharedMemory
 } from './bots'
 import { getBackgroundTasks } from './backgroundTasks'
-import { endForegroundAgents } from './builtinAgents'
+import { endForegroundAgents, getBuiltinAgents } from './builtinAgents'
 import { getClaudeCliInfo } from './claudeCli'
 import { finishCheckpoint, snapshotTouched, startCheckpoint, rewindTo } from './checkpoints'
 import { id, now, titleFromPrompt } from './ids'
@@ -762,6 +763,25 @@ export function stopIdleAgents(): void {
   }
   stopIdleAgentProcesses(busy)
 }
+
+/**
+ * Whether closing the session would lose work that lives only in its agent: a turn on it or its chat,
+ * one the agent started itself or a stopped one it kept running, Claude Code's background tasks or
+ * agents, or a permission or question waiting on the user. A follow-up set with `follow_up` is saved
+ * with the chat and loads its session again when due, so it does not keep the session.
+ */
+function sessionInUse(sessionId: string): boolean {
+  if (sessionTurns.has(sessionId) || runningSessions.has(sessionId) || abandonedPrompts.has(sessionId)) return true
+  const chatId = sessionChats.get(sessionId)
+  if (!chatId) return false
+  if (turns.has(chatId) || rewinding.has(chatId)) return true
+  if (getBackgroundTasks(chatId).some((task) => task.status === 'running')) return true
+  if (getBuiltinAgents(chatId).some((agent) => agent.status === 'running')) return true
+  if (pendingPermissionRequests().some((request) => request.chatId === chatId)) return true
+  return pendingQuestionRequests().some((request) => request.chatId === chatId)
+}
+
+setSessionBusyCheck(sessionInUse)
 
 /** Forget a deleted chat. */
 export function forgetChat(chatId: string): void {

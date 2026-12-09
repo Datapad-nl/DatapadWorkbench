@@ -125,6 +125,7 @@ import {
   applyClaudeModelToLiveSessions,
   applyEffortToLiveSessions,
   closeSession,
+  closeSessionIfIdle,
   fetchUsage,
   getClaudeOptions,
   getWorkbenchAgentStatus,
@@ -376,7 +377,8 @@ export function registerIpc(show: () => boolean): void {
       noticeForBot(bot, chatId, text)
       void telegramBotMessage(bot, text).catch(() => {})
     },
-    closeSession
+    closeSession,
+    closeSessionIfIdle
   })
   startActivityBridge()
   startBuiltinAgentsBridge()

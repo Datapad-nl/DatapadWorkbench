@@ -72,6 +72,7 @@ let streaming: (chatId: string) => boolean = () => false;
 let builtinAgents: (chatId: string) => BuiltinAgent[] = () => [];
 let notifyBot: (bot: Bot, chatId: string, text: string) => void = () => {};
 let closeSession: (sessionId: string) => Promise<void> = async () => {};
+let closeSessionIfIdle: (sessionId: string) => Promise<void> = async () => {};
 
 // The streaming check is handed over too: importing grok.ts here would close an import cycle
 // through acp.ts and browserAgent.ts, and grok.ts would then run before acp.ts is ready.
@@ -85,9 +86,12 @@ export function registerChatTools(input: {
   notifyBot?: (bot: Bot, chatId: string, text: string) => void;
   /** Lets the agent drop a session a chat has moved on from. */
   closeSession?: (sessionId: string) => Promise<void>;
+  /** Lets the agent drop a session nothing runs in any more. */
+  closeSessionIfIdle?: (sessionId: string) => Promise<void>;
 }): void {
   sendTurn = input.send;
   if (input.closeSession) closeSession = input.closeSession;
+  if (input.closeSessionIfIdle) closeSessionIfIdle = input.closeSessionIfIdle;
   emit = input.emit;
   streaming = input.isStreaming;
   if (input.builtinAgents) builtinAgents = input.builtinAgents;
@@ -285,6 +289,7 @@ export async function askBot(input: {
     return answer;
   } finally {
     if (runChatId) setRunShownIn(runChatId, null);
+    if (runChatId) void releaseRunSession(runChatId);
   }
 }
 
@@ -675,6 +680,7 @@ async function startRun(
     })
     .finally(() => {
       run.finishedAt = Date.now();
+      void releaseRunSession(chat.id);
     });
   pruneRuns();
   runs.set(chat.id, run);
@@ -1127,6 +1133,16 @@ async function finishUnattended(chatId: string, startedAt: string): Promise<void
     if (latest.unattended?.startedAt === startedAt) latest.unattended = null;
   }).catch(() => null);
   if (chat) emitChat(chat);
+  void releaseRunSession(chatId);
+}
+
+/**
+ * A run nobody watches is done: its session is let go, so its agent process does not stay until the app
+ * quits. A session still busy is closed by the idle sweep later. The next turn loads it again.
+ */
+async function releaseRunSession(chatId: string): Promise<void> {
+  const sessionId = (await getChat(chatId).catch(() => null))?.grokSessionId;
+  if (sessionId) await closeSessionIfIdle(sessionId).catch(() => {});
 }
 
 /** The session a chat leaves behind is let go, unless the chat is back in it. */

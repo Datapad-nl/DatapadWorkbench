@@ -43,6 +43,8 @@ export type AgentProcess = {
   stdout: Readable
   stderr: Readable
   readonly killed: boolean
+  /** Unset until the process has started. */
+  readonly pid?: number
   kill(): boolean
   on(event: 'exit', listener: () => void): unknown
   on(event: 'error', listener: (error: Error) => void): unknown
@@ -126,6 +128,7 @@ export function forkAgent(script: string, args: string[], env: NodeJS.ProcessEnv
     }
   })
   Object.defineProperty(events, 'killed', { get: () => killed })
+  Object.defineProperty(events, 'pid', { get: () => child.pid })
   return Object.assign(events, {
     stdin,
     stdout: child.stdout as Readable,
