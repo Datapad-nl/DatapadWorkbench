@@ -994,6 +994,109 @@ describe('approvals and questions', () => {
   })
 })
 
+describe('turns started in the app', () => {
+  const pick: UserQuestion = {
+    question: 'Which branch?',
+    header: null,
+    multiSelect: false,
+    options: [{ label: 'main', description: null, preview: null }]
+  }
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50))
+
+  /** As ipc.ts marks a message typed in the app; the mark comes off when `told` is called. */
+  function appTurn(chatId: string): () => void {
+    let told!: () => void
+    channels.startedInApp(chatId, new Promise<void>((resolve) => (told = resolve)))
+    return told
+  }
+
+  function askBoth(chatId: string): void {
+    permissions.bindPermissionSession('s1', chatId, 'default' as never)
+    void permissions.askPermission('r1', 's1', {
+      toolCall: { title: 'Run npm publish' },
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }]
+    } as never)
+    void questions.askUserQuestions('q1', '', [pick], 'ext', { chatId })
+  }
+
+  it('keeps the reply of a turn started in the app off Telegram, and sends a later unattended message', async () => {
+    await start()
+    await pairInDm()
+    const chatId = (await tools.botChat('scout')).id
+    const told = appTurn(chatId)
+    // The final reply reaches Telegram's side before the turn's mark comes off.
+    await tools.botMessage('scout', chatId, 'Here is your answer.')
+    told()
+    await settle()
+    expect(fake.sent).toEqual([])
+    await tools.botMessage('scout', chatId, 'The nightly check passed.')
+    await vi.waitFor(() => expect(fake.texts()).toEqual(['Scout: The nightly check passed.']))
+  })
+
+  it('sends a bot message with no user turn behind it', async () => {
+    await start()
+    await pairInDm()
+    const chatId = (await tools.botChat('scout')).id
+    await tools.botMessage('scout', chatId, 'The nightly check passed.')
+    await vi.waitFor(() => expect(fake.texts()).toEqual(['Scout: The nightly check passed.']))
+  })
+
+  it('sends the reply to a Telegram message', async () => {
+    await start()
+    await pairInDm()
+    const chatId = (await tools.botChat('scout')).id
+    // A turn from the app whose reply was not passed on yet does not hold back the next one from Telegram.
+    const told = appTurn(chatId)
+    await fake.handled(fake.push(dm('how is the build?')))
+    await vi.waitFor(() => expect(fake.texts()).toEqual(['Scout: Done.']))
+    told()
+  })
+
+  it('keeps an approval and a question of a turn started in the app off Telegram', async () => {
+    await start()
+    await pairInDm()
+    const chatId = (await tools.botChat('scout')).id
+    appTurn(chatId)
+    askBoth(chatId)
+    await settle()
+    expect(fake.sent).toEqual([])
+  })
+
+  it('asks on Telegram during a turn started there', async () => {
+    await start()
+    await pairInDm()
+    const chatId = (await tools.botChat('scout')).id
+    stub.answer = async () => {
+      askBoth(chatId)
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(2))
+      return 'Done.'
+    }
+    await fake.handled(fake.push(dm('publish it')))
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(3))
+    expect(fake.sent[0].text).toBe('Scout: Needs approval: Run npm publish')
+    expect(fake.sent[1].text).toMatch(/^Scout: Which branch\?/)
+    expect(fake.sent[2].text).toBe('Scout: Done.')
+  })
+
+  it('answers a project topic and asks there', async () => {
+    await start()
+    await pairInGroup()
+    await channels.setTelegramReachable({ bots: ['scout', 'lint'], projects: ['site'] })
+    await vi.waitFor(() => expect(fake.topics.map(([, name]) => name)).toContain('Site'))
+    fake.clear()
+    stub.answer = async (chatId) => {
+      askBoth(chatId)
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(2))
+      return 'The page is fixed.'
+    }
+    await fake.handled(fake.push(inGroup('fix the header', 102)))
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(3))
+    expect(fake.sent.map((item) => item.thread)).toEqual([102, 102, 102])
+    expect(fake.sent[0].text).toBe('Needs approval: Run npm publish')
+    expect(fake.sent[2].text).toBe('The page is fixed.')
+  })
+})
+
 describe('a group that became a supergroup', () => {
   const OLD = -5299852170
   const NEW = -1009876543210

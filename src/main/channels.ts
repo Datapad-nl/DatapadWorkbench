@@ -120,6 +120,19 @@ type Ask = {
 const asks = new Map<string, Ask>()
 let askCount = 0
 
+/** Chats with a turn the user started in the app, until its reply has been passed on. What it says stays in the app. */
+const fromApp = new Map<string, Promise<unknown>>()
+
+/** The user started a turn in this chat in the app. `told` settles once the turn's reply has been passed on. */
+export function startedInApp(chatId: string, told: Promise<unknown>): void {
+  fromApp.set(chatId, told)
+  const clear = (): void => {
+    // A later turn in the chat keeps its own mark.
+    if (fromApp.get(chatId) === told) fromApp.delete(chatId)
+  }
+  told.then(clear, clear)
+}
+
 /** The ipc layer hands over where the status goes; the voice helper hands over its transcriber and voice. */
 export function registerChannels(input: {
   onStatus?: (status: TelegramStatus) => void
@@ -692,7 +705,8 @@ async function botPlace(bot: Bot): Promise<{ place: Place; prefix: string } | nu
  * which hands it here, so each reaches Telegram exactly once.
  */
 export async function telegramBotMessage(bot: Bot, text: string): Promise<void> {
-  if (!text.trim()) return
+  // Checked before anything is awaited, so the final reply of a turn started in the app finds its mark.
+  if (!text.trim() || (bot.chatId && fromApp.has(bot.chatId))) return
   const at = await botPlace(bot)
   if (at) await deliverReply(at.place, text, at.prefix)
 }
@@ -936,6 +950,7 @@ async function sendToBot(bot: Bot, text: string, place: Place): Promise<void> {
     await deliver(place, busy(bot.name))
     return
   }
+  fromApp.delete(chat.id)
   const { done } = await send(chat.id, text)
   // The answer comes through telegramBotMessage, like every message of the bot. Only a failure is told here.
   done.catch(async (error: unknown) => {
@@ -972,6 +987,7 @@ async function sendToProject(place: Place, topic: Target & { kind: 'project' }, 
     await deliver(place, busy(project.name))
     return
   }
+  fromApp.delete(chatId)
   const { done } = await send(chatId, text)
   done.then(
     (saved) => {
@@ -1064,6 +1080,7 @@ async function show(ask: Ask, text: string, buttons: InlineButton[][]): Promise<
 }
 
 async function raisePermission(request: PermissionRequest): Promise<void> {
+  if (fromApp.has(shownChat(request))) return
   const ask = newAsk('permission', request.requestId)
   const at = await placeForChat(shownChat(request))
   if (!at || !asks.has(ask.id)) {
@@ -1082,6 +1099,7 @@ async function raisePermission(request: PermissionRequest): Promise<void> {
 }
 
 async function raiseQuestion(request: UserQuestionRequest): Promise<void> {
+  if (fromApp.has(shownChat(request))) return
   const ask = newAsk('question', request.requestId, request.questions)
   const at = await placeForChat(shownChat(request))
   if (!at || !asks.has(ask.id) || request.questions.length === 0) {

@@ -207,6 +207,7 @@ import {
   setTelegramReachable,
   setTelegramToken,
   startPairing,
+  startedInApp,
   telegramBotMessage,
   unpairTelegram
 } from './channels'
@@ -316,13 +317,14 @@ async function sendTurn(
   attachments: Array<{ id: string; mimeType: string; data: string }> = [],
   mentions: FileMention[] = [],
   bots: BotMention[] = []
-): Promise<{ chat: Chat; done: Promise<Chat | null> }> {
+): Promise<{ chat: Chat; done: Promise<Chat | null>; told: Promise<void> }> {
   // The turn sends its own done or error event; this only adds the system notification.
   const { chat, done } = await sendUserTurn(chatId, content, attachments, mentions, bots)
+  let noticed: Promise<void> = Promise.resolve()
   // A bot's scheduled run or follow-up gets no notice of its own: the bot tells the user with notify.
   const notified = done.then(
     (saved) => {
-      if (saved && !isBotRun(saved.id)) void noticeForReply(saved).catch(() => {})
+      if (saved && !isBotRun(saved.id)) noticed = noticeForReply(saved).catch(() => {})
       return saved
     },
     (error: unknown) => {
@@ -331,7 +333,8 @@ async function sendTurn(
       throw error
     }
   )
-  return { chat, done: notified }
+  // Settles once the reply has been passed on, which is after `done`.
+  return { chat, done: notified, told: notified.then(() => noticed, () => {}) }
 }
 
 /** Every channel answers only the app's own page, so nothing loaded inside the window can call in. */
@@ -811,13 +814,10 @@ export function registerIpc(show: () => boolean): void {
     }
     // A clip from a conversation that ended while it was on its way does not start a turn.
     if (conversationEnded(conversation)) return getChat(input.chatId)
-    const { chat, done } = await sendTurn(
-      input.chatId,
-      input.content,
-      input.attachments ?? [],
-      input.mentions ?? [],
-      asked
-    )
+    const turn = sendTurn(input.chatId, input.content, input.attachments ?? [], input.mentions ?? [], asked)
+    // Marked before the turn can ask anything: what it says stays in the app, not on Telegram.
+    startedInApp(input.chatId, turn.then(({ told }) => told))
+    const { chat, done } = await turn
     done.catch(() => {})
     return chat
   })
