@@ -125,6 +125,9 @@ vi.mock('child_process', () => ({
 }))
 vi.mock('./grokCli', () => ({ grokBinary: () => 'grok' }))
 vi.mock('./claudeCli', () => ({ startClaudeAdapter: async () => fakeAgent('claude-acp', [], {}) }))
+vi.mock('./codexCli', () => ({
+  startCodexAdapter: async (env?: Record<string, string>) => fakeAgent('codex-acp', [], env ?? {})
+}))
 vi.mock('./workbenchAgent', () => ({ startWorkbenchAgent: () => fakeAgent('workbench-agent', [], {}) }))
 vi.mock('./browserAgent', () => ({
   BROWSER_SESSION_RULE: 'browser rule',
@@ -144,6 +147,11 @@ vi.mock('./sessions', () => ({ readGrokPlan: () => null }))
 vi.mock('./store', () => ({
   chatBot: async (chatId?: string) => (chatId ? (fake.bots[chatId] ?? null) : null),
   claudeModelFor: async () => '',
+  // As the store reads it: a bot's own model on Codex, else none.
+  codexModelFor: async (chatId?: string) => {
+    const bot = chatId ? fake.bots[chatId] : null
+    return (bot?.agent === 'codex' && bot.model) || ''
+  },
   getApiKey: async () => null,
   getClaudeModel: async () => '',
   getChat: async (chatId: string) => ({
@@ -938,6 +946,62 @@ describe("the app's own agent", () => {
       data: { status: 402 }
     }
     await expect(promptSession(sessionId, 'hi')).rejects.toThrow('Insufficient credits (HTTP 402)')
+  })
+})
+
+describe('Codex', () => {
+  const promptOf = (call: Call | undefined): string =>
+    (call?.params.systemPrompt as { content: Array<{ text: string }> }).content[0].text
+
+  it('runs on a process of its own, told the rules as an appended system prompt, without SSE servers', async () => {
+    fake.mcp = { github: { command: 'gh-mcp' }, old: { type: 'sse', url: 'https://old.test/sse' } }
+    await newSession('/project', null, 'codex', 'chat-1')
+    await newSession('/project', null, 'grok', 'chat-2')
+    const [codex] = fake.procs
+    expect(fake.procs.map((proc) => proc.args[0])).toEqual(['codex-acp', 'grok'])
+    const created = codex.calls.find((call) => call.method === 'session/new')
+    expect((created?.params.systemPrompt as { mode: string }).mode).toBe('append')
+    expect(promptOf(created)).toContain('browser rule')
+    const names = (created?.params.mcpServers as Array<{ name: string }>).map((server) => server.name)
+    expect(names).toContain('github')
+    expect(names).not.toContain('old')
+    expect(created?.params._meta).toBeUndefined()
+  })
+
+  it("puts a bot's chat on the bot's model and effort", async () => {
+    fake.bots['chat-c'] = { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+    await newSession('/project', null, 'codex', 'chat-c', BOT)
+    expect(configCalls(fake.procs[0])).toEqual([
+      ['model', 'gpt-6.3-astra'],
+      ['reasoning_effort', 'high']
+    ])
+  })
+
+  it("runs a chat with secrets on a process of its own, with the secrets in its environment", async () => {
+    fake.projects['chat-s'] = 'p1'
+    fake.secrets.p1 = { STRIPE_KEY: 'sk_live_123' }
+    await newSession('/project', null, 'codex', 'chat-1')
+    await newSession('/project', null, 'codex', 'chat-s')
+    const [shared, own] = fake.procs
+    expect(fake.procs).toHaveLength(2)
+    expect(own.env?.STRIPE_KEY).toBe('sk_live_123')
+    expect(shared.env?.STRIPE_KEY).toBeUndefined()
+    expect(promptOf(own.calls.find((call) => call.method === 'session/new'))).toContain('STRIPE_KEY')
+    expect(promptOf(own.calls.find((call) => call.method === 'session/new'))).not.toContain('sk_live_123')
+  })
+
+  it('keeps every session in read-only, where the Workbench decides each tool', async () => {
+    fake.modes = {
+      currentModeId: 'agent',
+      availableModes: [
+        { id: 'read-only', name: 'Read Only' },
+        { id: 'agent', name: 'Agent' },
+        { id: 'agent-full-access', name: 'Agent (full access)' }
+      ]
+    }
+    const sessionId = await newSession('/project', null, 'codex', 'chat-1')
+    expect(acpModeIdFor(sessionId, 'default')).toBe('read-only')
+    expect(acpModeIdFor(sessionId, 'plan')).toBe('read-only')
   })
 })
 

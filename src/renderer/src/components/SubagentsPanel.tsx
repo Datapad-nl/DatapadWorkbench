@@ -467,7 +467,9 @@ export function SubagentsPanel({ chatId }: { chatId: string }): React.JSX.Elemen
   const orchestratorModel =
     normalizeChatAgent(self?.agent) === 'claude'
       ? self?.model || (self?.conductor && settings?.orchestratorModel) || settings?.claudeModel || 'Claude'
-      : 'Grok'
+      : normalizeChatAgent(self?.agent) === 'codex'
+        ? self?.model || 'Codex'
+        : 'Grok'
   const statuses = useStreamStatuses()
   const [open, setOpen] = useState(true)
   const workers = chats

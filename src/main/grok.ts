@@ -22,6 +22,7 @@ import { contextFromUpdate } from '../shared/handoff'
 import {
   abortAgent,
   acpModeIdFor,
+  applyCodexPlanMode,
   agentForSession,
   agentGeneration,
   agentKey,
@@ -76,6 +77,7 @@ import {
 import { getBackgroundTasks } from './backgroundTasks'
 import { endForegroundAgents, getBuiltinAgents } from './builtinAgents'
 import { getClaudeCliInfo } from './claudeCli'
+import { getCodexCliInfo } from './codexCli'
 import { finishCheckpoint, snapshotTouched, startCheckpoint, rewindTo } from './checkpoints'
 import { id, now, titleFromPrompt } from './ids'
 import {
@@ -904,6 +906,7 @@ export async function switchChatAgent(chatId: string, agent: ChatAgent): Promise
 async function applyAcpMode(sessionId: string | null | undefined, mode: PermissionMode): Promise<void> {
   if (!sessionId) return
   const want = mode === 'plan' ? 'plan' : 'default'
+  await applyCodexPlanMode(sessionId, want === 'plan')
   const modeId = acpModeIdFor(sessionId, want)
   if (!modeId) return
   await setAcpSessionMode(sessionId, modeId)
@@ -1126,6 +1129,11 @@ async function agentSignInError(agent: ChatAgent, chatId: string): Promise<strin
     return (await getClaudeCliInfo()).signedIn
       ? null
       : 'Run `claude auth login` so Claude Code can pick up this chat.'
+  }
+  if (agent === 'codex') {
+    return (await getCodexCliInfo()).signedIn
+      ? null
+      : 'Run `npx @openai/codex login` so Codex can pick up this chat.'
   }
   // The app's own agent has no sign-in: it runs on a provider's key.
   if (agent === 'workbench') {

@@ -84,6 +84,25 @@ export function AgentGlyph({ agent, size = 14 }: { agent: ChatAgent; size?: numb
       </svg>
     )
   }
+  if (agent === 'codex') {
+    // Codex: a prompt in a hexagon.
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M8 1.5 13.6 4.75v6.5L8 14.5 2.4 11.25v-6.5Z" />
+        <path d="M5.6 6.4 7.4 8 5.6 9.6M8.6 10h2" />
+      </svg>
+    )
+  }
   // The app's own agent, which runs the providers' models, is not Grok's spark.
   if (agent === 'workbench') return <Icon name="command" size={size} strokeWidth={1.5} />
   return <Icon name="sparkle" size={size} strokeWidth={1.5} />

@@ -111,6 +111,7 @@ export function BotPage({ bot }: { bot: Bot }): React.JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [claudeOptions, setClaudeOptions] = useState<ClaudeOptions | null>(null)
+  const [codexOptions, setCodexOptions] = useState<ClaudeOptions | null>(null)
   const [mcpNames, setMcpNames] = useState<string[]>([])
   const [otherTool, setOtherTool] = useState('')
   const [defaultAvatars, setDefaultAvatars] = useState<DefaultBotAvatar[] | null>(null)
@@ -157,6 +158,19 @@ export function BotPage({ bot }: { bot: Bot }): React.JSX.Element {
     }
   }, [onClaude, draft.model])
 
+  // Codex names the models this plan offers too.
+  const onCodex = draft.agent === 'codex'
+  useEffect(() => {
+    if (!onCodex) return
+    let cancelled = false
+    void window.workbench.getCodexOptions().then((options) => {
+      if (!cancelled && options) setCodexOptions(options)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [onCodex])
+
   const providers = settings?.providers ?? []
   const grokDefault = settings?.model ?? ''
   const grokChoices = grokModelChoices(settings?.grokCli.models ?? [], providers)
@@ -167,12 +181,16 @@ export function BotPage({ bot }: { bot: Bot }): React.JSX.Element {
   const grokDefaultOwn = !grokDefault.startsWith('wb-')
   const models: Array<{ value: string; label: string }> = onClaude
     ? (claudeOptions?.models.map((option) => ({ value: option.value, label: option.name })) ?? CLAUDE_MODELS)
-    : [
-        ...(runsOn.provider || !grokDefaultOwn ? [] : [{ value: '', label: 'Default' }]),
-        ...grokModelChoices(runsOn.provider ? [] : (settings?.grokCli.models ?? []), runsOn.provider ? [runsOn.provider] : []).map(
-          (choice) => ({ value: choice.value, label: choice.name })
-        )
-      ]
+    : onCodex
+      ? (codexOptions?.models.map((option) => ({ value: option.value, label: option.name })) ?? [
+          { value: '', label: 'Default' }
+        ])
+      : [
+          ...(runsOn.provider || !grokDefaultOwn ? [] : [{ value: '', label: 'Default' }]),
+          ...grokModelChoices(runsOn.provider ? [] : (settings?.grokCli.models ?? []), runsOn.provider ? [runsOn.provider] : []).map(
+            (choice) => ({ value: choice.value, label: choice.name })
+          )
+        ]
   // On a provider with no model of its own, the bot shows the model it runs on: Settings' when listed, else the first.
   const providerModels = runsOn.provider ? grokModelChoices([], [runsOn.provider]).map((choice) => choice.value) : []
   const shownModel =
@@ -180,8 +198,12 @@ export function BotPage({ bot }: { bot: Bot }): React.JSX.Element {
   const modelKnown = models.some((option) => option.value === shownModel)
   const efforts: readonly ReasoningEffort[] = onClaude
     ? (claudeOptions?.efforts ?? REASONING_EFFORTS)
-    : grokModelEfforts(grokChoices, draft.model || (settings?.model ?? ''))
-  const noEffort = !onClaude && efforts.length === 0
+    : onCodex
+      ? codexOptions?.efforts.length
+        ? codexOptions.efforts
+        : REASONING_EFFORTS
+      : grokModelEfforts(grokChoices, draft.model || (settings?.model ?? ''))
+  const noEffort = !onClaude && !onCodex && efforts.length === 0
   const draftEffort = normalizeReasoningEffort(draft.effort)
   const settingEffort = settings?.effort ? `, ${reasoningEffortLabel(settings.effort)}` : ''
 

@@ -161,7 +161,7 @@ export function emitChat(chat: Chat): void {
 }
 
 function agentOf(value: unknown): ChatAgent | undefined {
-  return value === "grok" || value === "claude" || value === "workbench"
+  return value === "grok" || value === "claude" || value === "codex" || value === "workbench"
     ? normalizeChatAgent(value)
     : undefined;
 }
@@ -620,7 +620,7 @@ async function workerSetup(
   caller: Chat,
 ): Promise<{ agent?: ChatAgent; model: string }> {
   const agent = agentOf(input.agent);
-  if (agent === "grok") return { agent, model: "" };
+  if (agent === "grok" || agent === "codex") return { agent, model: "" };
   const asked = typeof input.model === "string" ? input.model.trim() : "";
   const setting = await getSubagentModel();
   if (setting.startsWith("wb-")) {

@@ -436,6 +436,8 @@ const api = {
   getClaudeUsage: () => ipcRenderer.invoke('usage:claude') as Promise<ClaudeUsage>,
   getClaudeOptions: (model: string) =>
     ipcRenderer.invoke('claude:options', model) as Promise<ClaudeOptions | null>,
+  getCodexUsage: () => ipcRenderer.invoke('usage:codex') as Promise<ClaudeUsage>,
+  getCodexOptions: () => ipcRenderer.invoke('codex:options') as Promise<ClaudeOptions | null>,
   quitApp: () => ipcRenderer.invoke('app:quit') as Promise<boolean>
 }
 

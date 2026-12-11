@@ -63,8 +63,8 @@ export function StatusBar(): React.JSX.Element {
           if (!cancelled) setUsage(null)
           return
         }
-        if (meterPlan === 'claude') {
-          const next = await window.workbench.getClaudeUsage()
+        if (meterPlan === 'claude' || meterPlan === 'codex') {
+          const next = await (meterPlan === 'codex' ? window.workbench.getCodexUsage() : window.workbench.getClaudeUsage())
           const top = next.limits.reduce<(typeof next.limits)[number] | null>(
             (best, limit) => (!best || limit.usedPercent > best.usedPercent ? limit : best),
             null
@@ -115,11 +115,13 @@ export function StatusBar(): React.JSX.Element {
   const connected =
     agent === 'claude'
       ? claudeOn
-      : agent === 'workbench'
-        ? runsOn?.provider != null && workbenchStatus !== 'failed'
-        : agent === 'grok'
-          ? settings?.grokBuildSignedIn === true
-          : false
+      : agent === 'codex'
+        ? settings?.codex.signedIn === true
+        : agent === 'workbench'
+          ? runsOn?.provider != null && workbenchStatus !== 'failed'
+          : agent === 'grok'
+            ? settings?.grokBuildSignedIn === true
+            : false
   // A bot's chat works in the bot's folder, whatever project the sidebar is on; a run asked with @ in its project's.
   const project = projects.find((item) => item.id === (bot ? activeChat?.projectId : activeProjectId)) ?? null
   const folder = project?.path ?? bot?.folder

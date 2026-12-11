@@ -513,12 +513,18 @@ export function ChatPane({
                           settings.effort ? reasoningEffortLabel(settings.effort) : null,
                           settings.claude.subscription
                         ]
-                      : [
-                          settings.model,
-                          settings.effort ? reasoningEffortLabel(settings.effort) : null,
-                          settings.grokBuildSignedIn ? 'Grok Build' : settings.keySource,
-                          settings.cliChecking ? null : formatGrokCli(settings.grokCli)
-                        ]
+                      : normalizeChatAgent(activeChat.agent) === 'codex'
+                        ? [
+                            'Codex',
+                            settings.effort ? reasoningEffortLabel(settings.effort) : null,
+                            settings.codex.subscription
+                          ]
+                        : [
+                            settings.model,
+                            settings.effort ? reasoningEffortLabel(settings.effort) : null,
+                            settings.grokBuildSignedIn ? 'Grok Build' : settings.keySource,
+                            settings.cliChecking ? null : formatGrokCli(settings.grokCli)
+                          ]
                     )
                       .filter(Boolean)
                       .join(' · ')
@@ -559,6 +565,7 @@ export function ChatPane({
                   )
                 }
                 claudeReady={Boolean(settings?.claude.signedIn)}
+                codexReady={Boolean(settings?.codex.signedIn)}
                 started={Boolean(activeChat.grokSessionId) || activeChat.messages.length > 0}
                 busy={Boolean(streamingNow)}
                 model={activeChat.model ?? ''}
@@ -1932,6 +1939,7 @@ function ModelPicker({
   agent,
   onAgent,
   claudeReady,
+  codexReady,
   started,
   busy,
   model,
@@ -1951,6 +1959,8 @@ function ModelPicker({
   onAgent: (agent: ChatAgent, model?: string) => void
   /** Claude Code is signed in, so a chat can move to it. */
   claudeReady: boolean
+  /** Codex is signed in, so a chat can move to it. */
+  codexReady: boolean
   started: boolean
   busy: boolean
   /** The chat's own model and effort. Empty follows Settings. */
@@ -1972,6 +1982,7 @@ function ModelPicker({
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [claude, setClaude] = useState<ClaudeOptions | null>(null)
+  const [codex, setCodex] = useState<ClaudeOptions | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const current = model || defaultModel
 
@@ -1985,6 +1996,17 @@ function ModelPicker({
       live = false
     }
   }, [open, agent, current])
+
+  useEffect(() => {
+    if (!open || agent !== 'codex') return
+    let live = true
+    void window.workbench.getCodexOptions().then((options) => {
+      if (live) setCodex(options)
+    })
+    return () => {
+      live = false
+    }
+  }, [open, agent])
 
   useEffect(() => {
     if (!open) return
@@ -2015,12 +2037,14 @@ function ModelPicker({
   const models: ModelChoice[] =
     agent === 'claude'
       ? (claude?.models ?? CLAUDE_MODELS.map((option) => ({ value: option.value, name: option.label })))
-      : agent === 'workbench'
-        ? [
-            ...(removed && wanted ? [{ value: wanted, name: 'Removed model' }] : []),
-            ...grokModelChoices([], entry.provider ? [entry.provider] : [])
-          ]
-        : [...(grokDefaultOwn ? [{ value: '', name: 'Default' }] : []), ...grokOwn]
+      : agent === 'codex'
+        ? (codex?.models ?? [{ value: '', name: 'Default' }])
+        : agent === 'workbench'
+          ? [
+              ...(removed && wanted ? [{ value: wanted, name: 'Removed model' }] : []),
+              ...grokModelChoices([], entry.provider ? [entry.provider] : [])
+            ]
+          : [...(grokDefaultOwn ? [{ value: '', name: 'Default' }] : []), ...grokOwn]
   // Without a model picked anywhere, the app's own agent runs the first.
   const picked = agent === 'workbench' ? (wanted ?? (models[0]?.value || '')) : model
   const efforts: readonly ReasoningEffort[] =
@@ -2028,9 +2052,13 @@ function ModelPicker({
       ? claude?.efforts.length
         ? claude.efforts
         : REASONING_EFFORTS
-      : agent === 'workbench'
-        ? grokModelEfforts(providerChoices, picked)
-        : grokModelEfforts(grokOwn, model)
+      : agent === 'codex'
+        ? codex?.efforts.length
+          ? codex.efforts
+          : REASONING_EFFORTS
+        : agent === 'workbench'
+          ? grokModelEfforts(providerChoices, picked)
+          : grokModelEfforts(grokOwn, model)
   const modelName = (value: string): string =>
     models.find((option) => option.value === value)?.name.replace(/ \(.*\)$/, '') ||
     CLAUDE_MODELS.find((option) => option.value === value)?.label ||
@@ -2108,7 +2136,7 @@ function ModelPicker({
                   type="button"
                   data-testid={`model-picker-${next.key}`}
                   aria-pressed={on}
-                  disabled={next.agent !== agent && (busy || (next.agent === 'claude' && !claudeReady))}
+                  disabled={next.agent !== agent && (busy || (next.agent === 'claude' && !claudeReady) || (next.agent === 'codex' && !codexReady))}
                   className={`flex h-6 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 text-[12.5px] disabled:opacity-40 ${
                     on ? pressed : 'text-muted hover:text-ink'
                   }`}
@@ -2135,7 +2163,7 @@ function ModelPicker({
             <p className="px-2 pt-1 text-[11.5px] leading-4 text-faint">
               {busy
                 ? 'Switch agents once this turn ends.'
-                : 'Switching between Claude, Grok and a provider goes on in a new session, which gets this conversation.'}
+                : 'Switching between Claude, Grok, Codex and a provider goes on in a new session, which gets this conversation.'}
             </p>
           )}
           <div className="px-2 pb-1 pt-3 text-[11px] uppercase tracking-wide text-faint">Model</div>

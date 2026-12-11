@@ -6,6 +6,7 @@ import { SHORT_REPLIES_RULE } from '../shared/replyStyle'
 import { isToolAllowed, toolCallName } from '../shared/botTools'
 import { BROWSER_SESSION_RULE, agentHookSettings, browserMcpServers } from './browserAgent'
 import { type AgentProcess, startClaudeAdapter } from './claudeCli'
+import { startCodexAdapter } from './codexCli'
 import { getGrokCliInfo, grokBinary } from './grokCli'
 import { relPath, snapshotBeforeTool, toolPaths } from './checkpoints'
 import { LESSONS_FILE, PROBLEMS_FILE, botDocumentsFolder, botMemoryFolder, botsDir, sharedMemoryFolder } from './bots'
@@ -53,6 +54,7 @@ import {
 import {
   chatBot,
   claudeModelFor,
+  codexModelFor,
   effortFor,
   getApiKey,
   getClaudeModel,
@@ -336,6 +338,8 @@ export type AgentKey = string
 
 /** The process a session runs on: Claude Code takes a bot's skills per session, Grok per process. */
 export function agentKey(agent: ChatAgent, pluginDir?: string | null, env?: ProcEnv | null): AgentKey {
+  // Codex, like Grok, takes environment variables only for the whole process. It takes no skills.
+  if (agent === 'codex') return env ? `codex#${env.id}` : 'codex'
   if (agent !== 'grok') return agent
   return `${pluginDir ? `grok@${pluginDir}` : 'grok'}${env ? `#${env.id}` : ''}`
 }
@@ -345,7 +349,7 @@ function makeConn(agent: ChatAgent, pluginDir: string | null = null, env: ProcEn
     agent,
     key: agentKey(agent, pluginDir, env),
     pluginDir: agent === 'grok' ? pluginDir : null,
-    env: agent === 'grok' ? env : null,
+    env: agent === 'grok' || agent === 'codex' ? env : null,
     proc: null,
     generation: 0,
     ready: null,
@@ -361,10 +365,12 @@ function makeConn(agent: ChatAgent, pluginDir: string | null = null, env: ProcEn
 const conns = new Map<AgentKey, Conn>([
   ['grok', makeConn('grok')],
   ['claude', makeConn('claude')],
+  ['codex', makeConn('codex')],
   ['workbench', makeConn('workbench')]
 ])
 const grokConn = conns.get('grok') as Conn
 const claudeConn = conns.get('claude') as Conn
+const codexConn = conns.get('codex') as Conn
 const workbenchConn = conns.get('workbench') as Conn
 
 function connFor(agent: ChatAgent, pluginDir?: string | null, env?: ProcEnv | null): Conn {
@@ -432,6 +438,7 @@ async function spawnAgent(
   secrets?: ProcEnv | null
 ): Promise<AgentProcess> {
   if (agent === 'claude') return startClaudeAdapter()
+  if (agent === 'codex') return startCodexAdapter(secrets?.vars)
   if (agent === 'workbench') return startWorkbenchAgent()
   const plugin = pluginDir ? ['--plugin-dir', pluginDir] : []
   return spawn(grokBinary(), ['agent', '--no-leader', ...plugin, 'stdio'], {
@@ -447,9 +454,9 @@ async function chatSecrets(chatId?: string): Promise<{ scopes: string[]; env: Re
   return { scopes, env: await secretEnv(...scopes) }
 }
 
-/** The environment of the Grok process for a chat with secrets. Null on the shared process. */
+/** The environment of the Grok or Codex process for a chat with secrets. Null on the shared process. */
 export async function grokProcEnv(agent: ChatAgent, chatId?: string): Promise<ProcEnv | null> {
-  if (agent !== 'grok') return null
+  if (agent !== 'grok' && agent !== 'codex') return null
   const { scopes, env } = await chatSecrets(chatId)
   return Object.keys(env).length > 0 ? { id: `${scopes.join('+')}:${envFingerprint(env)}`, vars: env } : null
 }
@@ -571,7 +578,13 @@ function flushInbound(conn: Conn): void {
 
 /** The agent's name in errors. */
 function agentName(agent: ChatAgent): string {
-  return agent === 'claude' ? 'Claude Code' : agent === 'workbench' ? 'The Workbench agent' : 'Grok Build'
+  return agent === 'claude'
+    ? 'Claude Code'
+    : agent === 'codex'
+      ? 'Codex'
+      : agent === 'workbench'
+        ? 'The Workbench agent'
+        : 'Grok Build'
 }
 
 function send(conn: Conn, payload: object): void {
@@ -633,6 +646,8 @@ async function settlePermission(conn: Conn, message: JsonRpc): Promise<void> {
     }
     params.options = claudeOptions(params.options ?? [])
   }
+  // Codex's "always" options write rules into the user's Codex config. Allow once instead.
+  if (conn.agent === 'codex') params.options = claudeOptions(params.options ?? [])
   const options = params.options ?? []
   // A tool asked for after the user pressed Stop does not run.
   if (sessionId && isSessionStopped(sessionId)) {
@@ -733,6 +748,9 @@ function rememberModes(sessionId: string, result: unknown): void {
 export function acpModeIdFor(sessionId: string, want: 'plan' | 'default'): string | null {
   const available = acpSessionModes.get(sessionId)?.available ?? []
   if (available.length === 0) return null
+  // Codex asks before each edit and network use only in read-only, so the Workbench mode decides each
+  // tool, as with Claude Code's default mode. Plan is Codex's collaboration mode (see applyCodexPlanMode).
+  if (agentForSession(sessionId) === 'codex') return available.find((mode) => mode.id === 'read-only')?.id ?? null
   if (want === 'plan') {
     return available.find((mode) => /plan|architect/i.test(`${mode.id} ${mode.name}`))?.id ?? null
   }
@@ -1051,6 +1069,7 @@ function releaseAgentState(conn: Conn, reason: string): void {
   conn.pending.clear()
   conn.liveSessions.clear()
   if (conn.agent === 'claude') resetClaudeOptions()
+  if (conn.key === 'codex') codexOptionsCache.clear()
   conn.inbound.length = 0
   conn.flushScheduled = false
   // A turn the agent started itself has no prompt to reject. Its session is told it stopped working.
@@ -1233,8 +1252,10 @@ onProvidersChanged(() => {
 /** Claude Code's messages that say when a turn it started itself begins and ends (see selfTurn.ts). */
 const SELF_TURN_MESSAGES = [{ type: 'system', subtype: 'session_state_changed' }, { type: 'result' }]
 
-/** Session rules: Grok reads `_meta.rules`, Claude Code appends a system prompt. */
+/** Session rules: Grok reads `_meta.rules`, Claude Code and Codex append a system prompt. */
 function sessionRules(agent: ChatAgent, rules: string): Record<string, unknown> {
+  // Codex refuses an empty system prompt.
+  if (agent === 'codex') return rules ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: rules }] } } : {}
   if (agent === 'claude') {
     return {
       systemPrompt: { mode: 'append', content: [{ type: 'text', text: rules }] },
@@ -1288,6 +1309,11 @@ async function sessionConfig(
   const short = bot ? bot.conciseReplies : chatId && orchestrate && (await getConciseReplies())
   const withStyle = short ? `${rules}\n\n${SHORT_REPLIES_RULE}` : rules
   if (agent === 'grok') return { ...config, ...sessionRules(agent, role ? `${withStyle}\n\n${role}` : withStyle) }
+  // Codex takes no SSE servers, and its secrets with its process (see `grokProcEnv`). A bot's skills it does not take.
+  if (agent === 'codex') {
+    const mcpServers = config.mcpServers.filter((server) => !('type' in server && server.type === 'sse'))
+    return { ...config, mcpServers, ...sessionRules(agent, role ? `${withStyle}\n\n${role}` : withStyle) }
+  }
   if (agent === 'workbench') {
     // The app's own agent takes the model, the secrets for its shell and a bot's skills per session.
     const effort = await workbenchEffort(chatId ? await effortFor(chatId).catch(() => null) : await getEffort(), providerModel)
@@ -1352,6 +1378,13 @@ async function applySessionEffort(sessionId: string, effort: ReasoningEffort | n
     }
     return
   }
+  if (conn.agent === 'codex') {
+    // A model that lacks this level refuses it and keeps its own.
+    await request(conn, 'session/set_config_option', { sessionId, configId: 'reasoning_effort', value: effort }, 8_000).catch(
+      () => undefined
+    )
+    return
+  }
   if (conn.agent === 'workbench') {
     const value = await workbenchEffort(effort, await workbenchModelFor(sessionChatIds.get(sessionId)).catch(() => ''))
     if (!value) return
@@ -1405,12 +1438,12 @@ type ConfigOption = {
   options?: Array<{ value?: unknown; name?: unknown; description?: unknown }>
 }
 
-function readClaudeOptions(configOptions: unknown): ClaudeOptions | null {
+function readClaudeOptions(configOptions: unknown, effortId = 'effort'): ClaudeOptions | null {
   if (!Array.isArray(configOptions)) return null
   const list = configOptions as ConfigOption[]
   const models = list.find((option) => option.id === 'model')?.options
   if (!models?.length) return null
-  const efforts = list.find((option) => option.id === 'effort')?.options ?? []
+  const efforts = list.find((option) => option.id === effortId)?.options ?? []
   return {
     // The settings store the default as an empty string. Its description names the model.
     models: models.flatMap((option) => {
@@ -1493,6 +1526,49 @@ export function getClaudeOptions(model: string): Promise<ClaudeOptions | null> {
   return next
 }
 
+const codexOptionsCache = new Map<'default', ClaudeOptions & { defaultModel: string }>()
+
+/**
+ * Codex's model list and effort levels, read without opening a session. Codex names its levels per
+ * model only in a session, so these are the levels of its default model.
+ */
+export async function getCodexOptions(): Promise<ClaudeOptions | null> {
+  const cached = codexOptionsCache.get('default')
+  if (cached) return { models: cached.models, efforts: cached.efforts }
+  try {
+    await ensureAgent('codex')
+    const result = await request<{ configOptions?: unknown }>(codexConn, 'session/options', { cwd: tmpdir() }, 30_000)
+    const options = readClaudeOptions(result.configOptions, 'reasoning_effort')
+    if (!options) return null
+    const list = result.configOptions as Array<ConfigOption & { currentValue?: unknown }>
+    const current = list.find((option) => option.id === 'model')?.currentValue
+    const defaultModel = typeof current === 'string' ? current : ''
+    const name = options.models.find((model) => model.value === defaultModel)?.name
+    // The settings store the default as an empty string.
+    const models = [{ value: '', name: name ? `Default (${name})` : 'Default' }, ...options.models]
+    codexOptionsCache.set('default', { models, efforts: options.efforts, defaultModel })
+    return { models, efforts: options.efforts }
+  } catch {
+    return null
+  }
+}
+
+/** Plan mode is Codex's plan collaboration mode. The permission mode stays read-only (see `acpModeIdFor`). */
+export async function applyCodexPlanMode(sessionId: string, plan: boolean): Promise<void> {
+  const conn = connForSession(sessionId)
+  if (conn.agent !== 'codex' || !conn.proc || !conn.liveSessions.has(sessionId)) return
+  const value = plan ? 'plan' : 'default'
+  await request(conn, 'session/set_config_option', { sessionId, configId: 'collaboration_mode', value }, 8_000).catch(
+    () => undefined
+  )
+}
+
+/** Codex's plan limits: its `quota/status`, as it came. */
+export async function fetchCodexQuota(): Promise<unknown> {
+  await ensureAgent('codex')
+  return request<unknown>(codexConn, 'quota/status', {}, 20_000)
+}
+
 /** Put every live Claude chat on its model again, after a setting or a chat's role changed. */
 export async function applyClaudeModelToLiveSessions(): Promise<void> {
   const conn = claudeConn
@@ -1513,7 +1589,8 @@ async function applySessionSettings(agent: ChatAgent, sessionId: string, chatId?
   // its own or its bot's keeps Grok's default.
   // The app's own agent does not keep a loaded session's model, so it is set every time.
   if (agent !== 'claude') {
-    const model = agent === 'workbench' ? workbenchModelFor(chatId) : grokModelFor(chatId)
+    const model =
+      agent === 'workbench' ? workbenchModelFor(chatId) : agent === 'codex' ? codexModelFor(chatId) : grokModelFor(chatId)
     await applyClaudeModel(connCall(connForSession(sessionId)), sessionId, await model.catch(() => ''))
   }
   await applySessionEffort(sessionId, chatId ? await effortFor(chatId).catch(() => null) : await getEffort())
@@ -1533,7 +1610,9 @@ export async function applyChatToLiveSession(chatId: string): Promise<void> {
       ? (await claudeModelFor(chatId).catch(() => '')) || 'default'
       : agent === 'workbench'
         ? await workbenchModelFor(chatId).catch(() => '')
-        : (await grokModelFor(chatId).catch(() => '')) || ((await getGrokCliInfo().catch(() => null))?.models[0] ?? '')
+        : agent === 'codex'
+          ? (await codexModelFor(chatId).catch(() => '')) || (codexOptionsCache.get('default')?.defaultModel ?? '')
+          : (await grokModelFor(chatId).catch(() => '')) || ((await getGrokCliInfo().catch(() => null))?.models[0] ?? '')
   await applyClaudeModel(connCall(connForSession(sessionId)), sessionId, model)
   // After the model: the effort levels a model offers differ.
   await applySessionEffort(sessionId, await effortFor(chatId).catch(() => null))
@@ -2044,7 +2123,7 @@ export async function promptIsolated(
         answer({
           jsonrpc: '2.0',
           id: message.id,
-          result: outcomeFor(agent === 'claude' ? claudeOptions(options) : options, deny ? 'deny' : 'allow')
+          result: outcomeFor(agent === 'claude' || agent === 'codex' ? claudeOptions(options) : options, deny ? 'deny' : 'allow')
         })
       }
       return

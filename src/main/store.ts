@@ -30,6 +30,7 @@ import { botFolder, getBot, isBotFolder, listBots } from './bots'
 import { forgetProjectIndex, isUnsafeProjectPath, queueIndex } from './codegraph'
 import { id, now, titleFromPrompt } from './ids'
 import { getClaudeCliInfo, peekClaudeCliInfo } from './claudeCli'
+import { getCodexCliInfo, peekCodexCliInfo } from './codexCli'
 import { listClaudeSessions, readClaudeHistory } from './claudeSessions'
 import { getGrokCliInfo, grokBinary, peekGrokCliInfo } from './grokCli'
 import { readJsonFile, withLock, writeFileAtomic } from './storeIo'
@@ -446,11 +447,12 @@ export function onCliInfoChange(listener: () => void): void {
  * What the CLIs said last, at once. Each probe can take seconds (`grok models`, `claude auth status`),
  * so it runs behind the answer and its news reaches the windows through `onCliInfoChange`.
  */
-function currentCliInfo(): Pick<PublicSettings, 'grokCli' | 'claude' | 'cliChecking'> {
+function currentCliInfo(): Pick<PublicSettings, 'grokCli' | 'claude' | 'codex' | 'cliChecking'> {
   const grokCli = peekGrokCliInfo()
   const claude = peekClaudeCliInfo()
-  const shown = JSON.stringify([grokCli, claude])
-  void Promise.all([getGrokCliInfo(), getClaudeCliInfo()])
+  const codex = peekCodexCliInfo()
+  const shown = JSON.stringify([grokCli, claude, codex])
+  void Promise.all([getGrokCliInfo(), getClaudeCliInfo(), getCodexCliInfo()])
     .then((fresh) => {
       if (JSON.stringify(fresh) !== shown) cliChanged()
     })
@@ -458,7 +460,8 @@ function currentCliInfo(): Pick<PublicSettings, 'grokCli' | 'claude' | 'cliCheck
   return {
     grokCli: grokCli ?? { path: grokBinary(), version: null, channel: 'unknown', models: [DEFAULT_MODEL] },
     claude: claude ?? { signedIn: false, subscription: null, email: null },
-    cliChecking: !grokCli || !claude
+    codex: codex ?? { signedIn: false, subscription: null, email: null },
+    cliChecking: !grokCli || !claude || !codex
   }
 }
 
@@ -470,10 +473,11 @@ export async function getPublicSettings(): Promise<PublicSettings> {
   const model = file.model || DEFAULT_MODEL
   const effort = file.effort || null
   const voice = file.voice
-  const { grokCli, claude, cliChecking } = currentCliInfo()
+  const { grokCli, claude, codex, cliChecking } = currentCliInfo()
   const agent = {
     defaultAgent: normalizeChatAgent(file.defaultAgent),
     claude,
+    codex,
     claudeModel: file.claudeModel ?? '',
     orchestratorModel: file.orchestratorModel ?? '',
     subagentModel: file.subagentModel ?? '',
@@ -569,6 +573,13 @@ export async function claudeModelFor(chatId: string | undefined): Promise<string
   // A bot's chats follow the model on its page.
   const bot = chat?.botId ? await getBot(chat.botId).catch(() => null) : null
   return bot?.model || chat?.model || (chat?.conductor && file.orchestratorModel) || file.claudeModel || ''
+}
+
+/** The Codex model a chat runs on: its bot's, else its own, else '' for Codex's default. */
+export async function codexModelFor(chatId: string | undefined): Promise<string> {
+  const chat = chatId ? await readChat(chatId) : null
+  const bot = chat?.botId ? await getBot(chat.botId).catch(() => null) : null
+  return (bot?.agent === 'codex' ? bot.model : '') || chat?.model || ''
 }
 
 /**
@@ -804,7 +815,7 @@ export async function getChat(chatId: string): Promise<Chat> {
   if (!chat) throw new Error('Chat not found')
   const onGrok = normalizeChatAgent(chat.agent) === 'grok'
   // The app's own agent has no session files to import from: its chats keep their messages.
-  if (chat.messages.length === 0 && chat.grokSessionId && chat.agent !== 'workbench') {
+  if (chat.messages.length === 0 && chat.grokSessionId && chat.agent !== 'workbench' && chat.agent !== 'codex') {
     const project = (await loadProjects()).find((item) => item.id === chat.projectId)
     const cwd = chat.worktreePath || project?.path
     if (cwd) {

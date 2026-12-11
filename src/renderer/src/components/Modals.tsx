@@ -661,6 +661,14 @@ function AgentStatus({ settings, provider }: { settings: PublicSettings; provide
           subscription ? ` · ${subscription.charAt(0).toUpperCase()}${subscription.slice(1)}` : ''
         }`
       : 'Not signed in. Run claude auth login in a terminal.'
+  } else if (settings.defaultAgent === 'codex') {
+    const { signedIn, subscription, email } = settings.codex
+    ok = signedIn
+    text = signedIn
+      ? `Signed in${email ? ` as ${email}` : ''}${
+          subscription ? ` · ${subscription.charAt(0).toUpperCase()}${subscription.slice(1)}` : ''
+        }`
+      : 'Not signed in. Run npx @openai/codex login in a terminal.'
   } else if (!settings.grokCli.version) {
     ok = false
     text = 'Grok Build CLI not found. Install it and restart, or set GROK_BIN.'
@@ -776,6 +784,7 @@ export function SettingsModal(): React.JSX.Element | null {
   const [effort, setEffort] = useState<ReasoningEffort | ''>(settings?.effort ?? '')
   const [claudeModel, setClaudeModel] = useState(settings?.claudeModel ?? '')
   const [claudeOptions, setClaudeOptions] = useState<ClaudeOptions | null>(null)
+  const [codexOptions, setCodexOptions] = useState<ClaudeOptions | null>(null)
   const [saved, setSaved] = useState(false)
   const [busy, setBusy] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -824,9 +833,23 @@ export function SettingsModal(): React.JSX.Element | null {
     }
   }, [askClaude, claudeModel])
 
+  // Codex names the models and effort levels this plan offers.
+  const askCodex = showSettings && settings?.defaultAgent === 'codex'
+  useEffect(() => {
+    if (!askCodex) return
+    let cancelled = false
+    void window.workbench.getCodexOptions().then((options) => {
+      if (!cancelled && options) setCodexOptions(options)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [askCodex])
+
   if (!showSettings || !settings) return null
   // The model row follows the agent new chats run on. The xAI key only serves Grok.
   const onClaude = settings.defaultAgent === 'claude'
+  const onCodex = settings.defaultAgent === 'codex'
   const claudeModels: ClaudeOptions['models'] =
     claudeOptions?.models ?? CLAUDE_MODELS.map((option) => ({ value: option.value, name: option.label }))
   // A subagent can also run on a provider's model, on that provider.
@@ -839,8 +862,12 @@ export function SettingsModal(): React.JSX.Element | null {
     : modelOptions(grokOwn, [model, DEFAULT_MODEL])
   const efforts: readonly ReasoningEffort[] = onClaude
     ? (claudeOptions?.efforts ?? REASONING_EFFORTS)
-    : grokModelEfforts(grokChoices, model)
-  const noEffort = !onClaude && efforts.length === 0
+    : onCodex
+      ? codexOptions?.efforts.length
+        ? codexOptions.efforts
+        : REASONING_EFFORTS
+      : grokModelEfforts(grokChoices, model)
+  const noEffort = !onClaude && !onCodex && efforts.length === 0
   const current = SETTINGS_SECTIONS.find((item) => item.id === section) ?? SETTINGS_SECTIONS[0]
 
   // A toggle saves at once. A failed save shows below, like the Save button's own error.
@@ -857,7 +884,9 @@ export function SettingsModal(): React.JSX.Element | null {
       await saveSettings(
         onClaude
           ? { claudeModel, effort: effort || null }
-          : { apiKey: apiKey.trim() ? apiKey.trim() : undefined, model, effort: effort || null }
+          : onCodex
+            ? { effort: effort || null }
+            : { apiKey: apiKey.trim() ? apiKey.trim() : undefined, model, effort: effort || null }
       )
       setApiKey('')
       setSaved(true)
@@ -889,6 +918,7 @@ export function SettingsModal(): React.JSX.Element | null {
                       onClick={() => {
                         if (runsOn.key === choice.key) return
                         if (choice.agent === 'claude') return save({ defaultAgent: 'claude' })
+                        if (choice.agent === 'codex') return save({ defaultAgent: 'codex' })
                         // Grok or a provider: a model of that entry, saved at once with the agent.
                         const next = choice.provider
                           ? providerModelKey(choice.provider.id, choice.provider.models[0].id)
@@ -925,6 +955,11 @@ export function SettingsModal(): React.JSX.Element | null {
                       {option.name}
                     </option>
                   ))}
+                </select>
+              ) : onCodex ? (
+                // New Codex chats start on Codex's own default; a chat picks its model in the chat.
+                <select data-testid="settings-codex-model" value="" disabled className={`${SETTINGS_SELECT} disabled:opacity-50`}>
+                  <option value="">{codexOptions?.models[0]?.name ?? 'Default'}</option>
                 </select>
               ) : (
                 <select
@@ -1377,31 +1412,33 @@ function periodLabel(period: UsageSnapshot['period']): string {
 }
 
 const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage'
+const CODEX_USAGE_URL = 'https://chatgpt.com/codex/settings/usage'
 
-function ClaudeUsageSection({ heading }: { heading: boolean }): React.JSX.Element {
+/** Claude Code's plan limits, or with `codex` Codex's, which come in the same shape. */
+function ClaudeUsageSection({ heading, codex = false }: { heading: boolean; codex?: boolean }): React.JSX.Element {
   const [usage, setUsage] = useState<ClaudeUsage | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    void window.workbench
-      .getClaudeUsage()
+    void (codex ? window.workbench.getCodexUsage() : window.workbench.getClaudeUsage())
       .then((next) => {
         if (!cancelled) setUsage(next)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load Claude usage')
+        if (!cancelled) setError(err instanceof Error ? err.message : `Could not load ${codex ? 'Codex' : 'Claude'} usage`)
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [codex])
 
+  const name = codex ? 'Codex' : 'Claude'
   return (
-    <div data-testid="usage-claude" className="mt-4">
-      {heading ? <div className="text-[12.5px] font-medium text-ink">Claude Code</div> : null}
+    <div data-testid={codex ? 'usage-codex' : 'usage-claude'} className="mt-4">
+      {heading ? <div className="text-[12.5px] font-medium text-ink">{codex ? 'Codex' : 'Claude Code'}</div> : null}
       <p className="mt-1 text-[12.5px] text-muted">
-        {usage?.plan ? `Claude ${usage.plan} plan` : 'Claude subscription limits'}
+        {usage?.plan ? `${name} ${usage.plan} plan` : `${name} subscription limits`}
       </p>
       {error ? (
         <p className="mt-3 text-[12.5px] text-ink">{error}</p>
@@ -1438,8 +1475,10 @@ export function UsageModal(): React.JSX.Element | null {
   const [usage, setUsage] = useState<UsageSnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const plans = settings ? usagePlans(settings) : { grok: true, claude: false, claudeFirst: false }
+  const plans = settings ? usagePlans(settings) : { grok: true, claude: false, claudeFirst: false, codex: false }
   const claudeOn = plans.claude
+  const codexOn = plans.codex
+  const codexFirst = codexOn && settings?.defaultAgent === 'codex'
   const grokOn = plans.grok
   const claudeFirst = plans.claudeFirst
 
@@ -1488,7 +1527,7 @@ export function UsageModal(): React.JSX.Element | null {
 
   const grokSection = grokOn ? (
     <div data-testid="usage-grok" className="mt-4">
-      {claudeOn ? <div className="text-[12.5px] font-medium text-ink">Grok Build</div> : null}
+      {claudeOn || codexOn ? <div className="text-[12.5px] font-medium text-ink">Grok Build</div> : null}
       <p className="mt-1 text-[12.5px] text-muted">
         {usage?.tier ?? (loading ? 'Loading subscription limits' : 'Grok Build allowance')}
       </p>
@@ -1530,15 +1569,18 @@ export function UsageModal(): React.JSX.Element | null {
       )}
     </div>
   ) : null
-  const claudeSection = claudeOn ? <ClaudeUsageSection heading={grokOn} /> : null
+  const claudeSection = claudeOn ? <ClaudeUsageSection heading={grokOn || codexOn} /> : null
+  const codexSection = codexOn ? <ClaudeUsageSection heading={grokOn || claudeOn} codex /> : null
 
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-overlay">
       <div className="corner-marks max-h-[85vh] w-[420px] overflow-y-auto rounded-2xl border border-line bg-surface p-5 shadow-2xl">
         <div className="text-[15px] font-semibold tracking-tight">Usage</div>
+        {codexFirst ? codexSection : null}
         {claudeFirst ? claudeSection : grokSection}
         {claudeFirst ? grokSection : claudeSection}
-        {!grokOn && !claudeOn ? (
+        {codexFirst ? null : codexSection}
+        {!grokOn && !claudeOn && !codexOn ? (
           <p data-testid="usage-none" className="mt-4 text-[12.5px] text-muted">
             Your providers bill your own key, so there is no plan limit to show. Their own sites show what you used.
           </p>
@@ -1551,10 +1593,12 @@ export function UsageModal(): React.JSX.Element | null {
           >
             Close
           </button>
-          {grokOn || claudeOn ? (
+          {grokOn || claudeOn || codexOn ? (
             <button
               className="rounded-lg bg-accent px-3 py-2 text-[12px] font-medium text-accent-ink hover:brightness-110 active:translate-y-px"
-              onClick={() => void window.workbench.openExternal(claudeFirst ? CLAUDE_USAGE_URL : USAGE_URL)}
+              onClick={() => void window.workbench.openExternal(
+                  codexFirst || (!grokOn && !claudeOn) ? CODEX_USAGE_URL : claudeFirst ? CLAUDE_USAGE_URL : USAGE_URL
+                )}
             >
               Manage billing
             </button>

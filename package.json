@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.100.0",
+    "@agentclientprotocol/codex-acp": "^2.14.0",
     "@electron-toolkit/utils": "^4.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "electron-updater": "^6.8.11",
@@ -58,6 +59,7 @@
     "vitest": "^5.1.0"
   },
   "overrides": {
+    "@openai/codex": "^0.177.1",
     "minimatch@>=7": "^11.0.4"
   }
 }

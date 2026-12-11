@@ -4,7 +4,8 @@ import type { Project } from '../shared/types'
 const fake = vi.hoisted(() => ({
   grokSignedIn: false,
   claudeSignedIn: false,
-  defaultAgent: 'grok' as 'grok' | 'claude' | 'workbench',
+  codexSignedIn: false,
+  defaultAgent: 'grok' as 'grok' | 'claude' | 'codex' | 'workbench',
   apiKey: null as string | null,
   model: 'grok-4.6',
   /** The providers' models by catalog key. */
@@ -28,6 +29,7 @@ vi.mock('./acp', () => ({
   }
 }))
 vi.mock('./claudeCli', () => ({ getClaudeCliInfo: async () => ({ signedIn: fake.claudeSignedIn }) }))
+vi.mock('./codexCli', () => ({ getCodexCliInfo: async () => ({ signedIn: fake.codexSignedIn }) }))
 vi.mock('./sessions', () => ({ grokBuildSignedIn: () => fake.grokSignedIn }))
 vi.mock('./providers', () => ({
   findProviderModel: async (key: string) => (fake.providerModels.includes(key) ? { provider: {}, model: {} } : null),
@@ -46,6 +48,7 @@ const project = { id: 'p1', name: 'P', path: '/project' } as Project
 afterEach(() => {
   fake.grokSignedIn = false
   fake.claudeSignedIn = false
+  fake.codexSignedIn = false
   fake.defaultAgent = 'grok'
   fake.apiKey = null
   fake.model = 'grok-4.6'
@@ -94,6 +97,18 @@ describe('askOnce', () => {
     fake.providerModels = ['wb-openrouter-nemotron']
     expect(await askOnce(project, 'q')).toBe('from claude')
     expect(fake.agentCalls).toEqual([{ agent: 'claude', tools: false }])
+  })
+
+  it('keeps a Codex default on Codex, and falls back to Codex when it is the only one signed in', async () => {
+    fake.codexSignedIn = true
+    fake.defaultAgent = 'codex'
+    expect(await askOnce(project, 'q')).toBe('from codex')
+    fake.defaultAgent = 'grok'
+    expect(await askOnce(project, 'q')).toBe('from codex')
+    expect(fake.agentCalls).toEqual([
+      { agent: 'codex', tools: false },
+      { agent: 'codex', tools: false }
+    ])
   })
 
   it('is null with nothing signed in and no provider', async () => {

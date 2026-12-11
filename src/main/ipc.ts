@@ -128,6 +128,7 @@ import {
   closeSessionIfIdle,
   fetchUsage,
   getClaudeOptions,
+  getCodexOptions,
   getWorkbenchAgentStatus,
   grokCommands,
   onWorkbenchAgentStatus
@@ -137,6 +138,7 @@ import { addBotDocuments, listBotDocuments, outlinePrompt, removeBotDocument } f
 import { BOOK_EXTENSIONS } from './bookConvert'
 import { downloadSkill, previewSkill, searchSkills } from './skillsDirectory'
 import { fetchClaudeUsage } from './claudeUsage'
+import { fetchCodexUsage } from './codexUsage'
 import {
   onPermissionDenied,
   onPermissionPrompt,
@@ -957,6 +959,7 @@ export function registerIpc(show: () => boolean): void {
   )
 
   ipcMain.handle('claude:options', (_event, model: string) => getClaudeOptions(model ?? ''))
+  ipcMain.handle('codex:options', () => getCodexOptions())
   ipcMain.handle('voice:modelStatus', () => readVoiceModelStatus())
   ipcMain.handle('voice:ensureModel', async () => ensureVoiceModel())
   ipcMain.handle('voice:ensureMic', async () => ensureMicAccess())
@@ -1178,6 +1181,7 @@ export function registerIpc(show: () => boolean): void {
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send('workbenchAgent:status', status)
   })
   ipcMain.handle('usage:claude', async () => fetchClaudeUsage())
+  ipcMain.handle('usage:codex', async () => fetchCodexUsage())
 
   ipcMain.handle('app:quit', () => {
     app.quit()

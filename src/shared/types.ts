@@ -224,16 +224,16 @@ export type Checkpoint = {
 }
 
 /** `workbench` is the app's own agent, which runs the providers' models. */
-export type ChatAgent = 'grok' | 'claude' | 'workbench'
+export type ChatAgent = 'grok' | 'claude' | 'codex' | 'workbench'
 
 /** `model` is the stored one: a provider's (wb-) model saved under Grok, as before the app's own agent, is on that agent. */
 export function normalizeChatAgent(value: unknown, model?: unknown): ChatAgent {
-  if (value === 'claude' || value === 'workbench') return value
+  if (value === 'claude' || value === 'codex' || value === 'workbench') return value
   return typeof model === 'string' && model.startsWith('wb-') ? 'workbench' : 'grok'
 }
 
 export function chatAgentLabel(agent: ChatAgent): string {
-  return agent === 'claude' ? 'Claude' : agent === 'workbench' ? 'Workbench' : 'Grok'
+  return agent === 'claude' ? 'Claude' : agent === 'codex' ? 'Codex' : agent === 'workbench' ? 'Workbench' : 'Grok'
 }
 
 /** The app's own agent process: not started yet or stopped on purpose, answering, or gone or failed to start. */
@@ -502,16 +502,17 @@ export function grokModelChoices(grokModels: string[], providers: Provider[]): G
 }
 
 /**
- * What a chat runs on, as the user picks it: Claude, Grok, or a provider whose models the app's own agent runs.
- * `key` is 'claude', 'grok', 'provider-<id>', or 'workbench' for that agent with no provider left.
+ * What a chat runs on, as the user picks it: Claude, Grok, Codex, or a provider whose models the app's own agent runs.
+ * `key` is 'claude', 'grok', 'codex', 'provider-<id>', or 'workbench' for that agent with no provider left.
  */
 export type ChatProviderChoice = { key: string; agent: ChatAgent; provider: Provider | null; name: string }
 
-/** Claude, Grok, then each provider with at least one model. */
+/** Claude, Grok, Codex, then each provider with at least one model. */
 export function chatProviderChoices(providers: Provider[]): ChatProviderChoice[] {
   return [
     { key: 'claude', agent: 'claude', provider: null, name: 'Claude' },
     { key: 'grok', agent: 'grok', provider: null, name: 'Grok' },
+    { key: 'codex', agent: 'codex', provider: null, name: 'Codex' },
     ...providers
       .filter((provider) => provider.models.length > 0)
       .map((provider) => ({ key: `provider-${provider.id}`, agent: 'workbench' as const, provider, name: provider.name }))
@@ -527,7 +528,8 @@ export function chatProviderOf(agent: ChatAgent, model: string, providers: Provi
   const choices = chatProviderChoices(providers)
   if (agent === 'claude') return choices[0]
   if (agent === 'grok') return choices[1]
-  const listed = choices.slice(2)
+  if (agent === 'codex') return choices[2]
+  const listed = choices.slice(3)
   // A listed model first, then the longest id, as one provider's id can start another's.
   return (
     listed.find((choice) => choice.provider?.models.some((item) => providerModelKey(choice.provider!.id, item.id) === model)) ??
@@ -570,6 +572,8 @@ export const CLAUDE_MODELS: Array<{ value: string; label: string }> = [
 export type PublicSettings = {
   defaultAgent: ChatAgent
   claude: ClaudeCliInfo
+  /** Codex's ChatGPT sign-in, read from its `auth.json`. */
+  codex: ClaudeCliInfo
   claudeModel: string
   /** Claude Code model of a conductor chat. Empty means `claudeModel`. */
   orchestratorModel: string
@@ -621,24 +625,26 @@ export type UsageSnapshot = {
 }
 
 /**
- * Which plans the usage panel shows. Grok's is shown when signed in, or as before when there is no Claude,
+ * Which plans the usage panel shows. Grok's is shown when signed in, or as before when there is no Claude or Codex,
  * unless the user has only providers: their own key has no plan, so asking Grok for one only fails.
  */
 export function usagePlans(
-  settings: Pick<PublicSettings, 'claude' | 'grokBuildSignedIn' | 'defaultAgent' | 'hasKey' | 'providers'>
-): { grok: boolean; claude: boolean; claudeFirst: boolean } {
+  settings: Pick<PublicSettings, 'claude' | 'codex' | 'grokBuildSignedIn' | 'defaultAgent' | 'hasKey' | 'providers'>
+): { grok: boolean; claude: boolean; claudeFirst: boolean; codex: boolean } {
   const claude = settings.claude.signedIn === true
+  const codex = settings.codex.signedIn === true
   const providersOnly = !settings.hasKey && settings.providers.length > 0
-  const grok = settings.grokBuildSignedIn === true || (!claude && !providersOnly)
-  return { grok, claude, claudeFirst: claude && (settings.defaultAgent === 'claude' || !grok) }
+  const grok = settings.grokBuildSignedIn === true || (!claude && !codex && !providersOnly)
+  return { grok, claude, claudeFirst: claude && (settings.defaultAgent === 'claude' || !grok), codex }
 }
 
 /** The plan the status bar meter shows: none for a provider's chat, which runs on the user's own key. */
 export function usageMeterPlan(
-  plans: { grok: boolean; claude: boolean; claudeFirst: boolean },
+  plans: { grok: boolean; claude: boolean; claudeFirst: boolean; codex?: boolean },
   agent: ChatAgent | undefined
-): 'grok' | 'claude' | null {
+): 'grok' | 'claude' | 'codex' | null {
   if (agent === 'workbench') return null
+  if (agent === 'codex') return plans.codex ? 'codex' : null
   if (plans.claudeFirst) return 'claude'
   return plans.grok ? 'grok' : null
 }

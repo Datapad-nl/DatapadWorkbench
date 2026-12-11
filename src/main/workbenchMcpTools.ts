@@ -170,9 +170,9 @@ export const BROWSER_TOOLS: McpTool[] = [
 
 const AGENT = {
   type: 'string',
-  enum: ['grok', 'claude', 'workbench'],
+  enum: ['grok', 'claude', 'codex', 'workbench'],
   description:
-    'grok for Grok Build, claude for Claude Code, workbench for a model of the providers set in Settings. Defaults to the agent set in Settings.'
+    'grok for Grok Build, claude for Claude Code, codex for Codex, workbench for a model of the providers set in Settings. Defaults to the agent set in Settings.'
 }
 
 export const WORKBENCH_TOOLS: McpTool[] = [

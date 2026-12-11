@@ -51,12 +51,12 @@ export type AgentProcess = {
 }
 
 /** A file the app ships unpacked next to the asar archive, because another process loads it by path. */
-function unpackedPath(path: string): string {
+export function unpackedPath(path: string): string {
   const unpacked = path.replace(`app.asar${sep}`, `app.asar.unpacked${sep}`)
   return unpacked !== path && existsSync(unpacked) ? unpacked : path
 }
 
-function hostScriptPath(): string {
+export function hostScriptPath(): string {
   for (const candidate of [join(app.getAppPath(), 'src/main/claude-acp-host.mjs'), join(__dirname, 'claude-acp-host.mjs')]) {
     const path = unpackedPath(candidate)
     if (existsSync(path)) return path

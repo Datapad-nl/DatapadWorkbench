@@ -197,6 +197,7 @@ describe('workers', () => {
     stub.subagentModel = 'opus'
     expect(await delegated({ model: 'haiku' })).toMatchObject({ agent: 'claude', model: 'opus' })
     expect(await delegated({ agent: 'grok' })).toMatchObject({ agent: 'grok', model: '' })
+    expect(await delegated({ agent: 'codex', model: 'haiku' })).toMatchObject({ agent: 'codex', model: '' })
   })
 
   it("runs a provider chat's worker on that chat's model, unless another agent or model is asked for", async () => {
@@ -218,6 +219,7 @@ describe('workers', () => {
     expect(await delegated({ model: 'haiku' })).toMatchObject({ agent: 'workbench', model: 'wb-or-sonnet' })
     expect(await delegated({ agent: 'claude', model: 'haiku' })).toMatchObject({ agent: 'claude', model: 'haiku' })
     expect(await delegated({ agent: 'grok' })).toMatchObject({ agent: 'grok', model: '' })
+    expect(await delegated({ agent: 'codex' })).toMatchObject({ agent: 'codex', model: '' })
     stub.subagentModel = ''
   })
 

@@ -76,10 +76,11 @@ describe('chatProviderOf', () => {
   })
   const providers = [provider('open', 'Open', ['a']), provider('open-router', 'OpenRouter', ['x/y']), provider('empty', 'Empty', [])]
 
-  it('offers Claude, Grok and each provider with models, on the app’s own agent', () => {
+  it('offers Claude, Grok, Codex and each provider with models, on the app’s own agent', () => {
     expect(chatProviderChoices(providers).map((choice) => [choice.key, choice.agent, choice.name])).toEqual([
       ['claude', 'claude', 'Claude'],
       ['grok', 'grok', 'Grok'],
+      ['codex', 'codex', 'Codex'],
       ['provider-open', 'workbench', 'Open'],
       ['provider-open-router', 'workbench', 'OpenRouter']
     ])
@@ -117,6 +118,8 @@ describe('chatProviderOf', () => {
     expect(chatProviderOf('grok', 'grok-4.6', providers).key).toBe('grok')
     expect(chatProviderOf('grok', 'wb-open-a', providers).key).toBe('grok')
     expect(chatProviderOf('claude', 'wb-open-a', providers).key).toBe('claude')
+    expect(chatProviderOf('codex', 'gpt-6.3-astra', providers).key).toBe('codex')
+    expect(chatProviderOf('codex', '', []).name).toBe('Codex')
   })
 })
 
@@ -124,6 +127,7 @@ describe('normalizeChatAgent', () => {
   it('keeps Claude and the app’s own agent', () => {
     expect(normalizeChatAgent('claude', 'wb-open-a')).toBe('claude')
     expect(normalizeChatAgent('workbench')).toBe('workbench')
+    expect(normalizeChatAgent('codex', 'gpt-6.3-astra')).toBe('codex')
   })
 
   it('reads a provider’s model saved under Grok as the app’s own agent', () => {
@@ -142,19 +146,24 @@ describe('usage plans', () => {
   const claudeIn = { signedIn: true } as Parameters<typeof usagePlans>[0]['claude']
   const claudeOut = { signedIn: false } as Parameters<typeof usagePlans>[0]['claude']
   const provider = { id: 'openrouter' } as Provider
-  const base = { claude: claudeOut, grokBuildSignedIn: false, defaultAgent: 'grok' as const, hasKey: false, providers: [] as Provider[] }
+  const base = { claude: claudeOut, codex: claudeOut, grokBuildSignedIn: false, defaultAgent: 'grok' as const, hasKey: false, providers: [] as Provider[] }
 
   it('shows Grok and Claude as before', () => {
-    expect(usagePlans({ ...base, grokBuildSignedIn: true })).toEqual({ grok: true, claude: false, claudeFirst: false })
-    expect(usagePlans({ ...base, claude: claudeIn })).toEqual({ grok: false, claude: true, claudeFirst: true })
-    expect(usagePlans({ ...base, claude: claudeIn, grokBuildSignedIn: true })).toEqual({ grok: true, claude: true, claudeFirst: false })
+    expect(usagePlans({ ...base, grokBuildSignedIn: true })).toEqual({ grok: true, claude: false, claudeFirst: false, codex: false })
+    expect(usagePlans({ ...base, claude: claudeIn })).toEqual({ grok: false, claude: true, claudeFirst: true, codex: false })
+    expect(usagePlans({ ...base, claude: claudeIn, grokBuildSignedIn: true })).toEqual({
+      grok: true,
+      claude: true,
+      claudeFirst: false,
+      codex: false
+    })
     expect(usagePlans(base).grok).toBe(true)
     expect(usagePlans({ ...base, hasKey: true, providers: [provider] }).grok).toBe(true)
     expect(usagePlans({ ...base, grokBuildSignedIn: true, providers: [provider] }).grok).toBe(true)
   })
 
   it('shows no plan to a user with only providers', () => {
-    expect(usagePlans({ ...base, providers: [provider] })).toEqual({ grok: false, claude: false, claudeFirst: false })
+    expect(usagePlans({ ...base, providers: [provider] })).toEqual({ grok: false, claude: false, claudeFirst: false, codex: false })
     expect(usageMeterPlan(usagePlans({ ...base, providers: [provider] }), 'grok')).toBeNull()
   })
 
@@ -163,5 +172,11 @@ describe('usage plans', () => {
     expect(usageMeterPlan(plans, 'workbench')).toBeNull()
     expect(usageMeterPlan(plans, 'grok')).toBe('grok')
     expect(usageMeterPlan(usagePlans({ ...base, claude: claudeIn }), 'claude')).toBe('claude')
+  })
+
+  it('shows the Codex meter for a Codex chat when Codex is signed in', () => {
+    expect(usageMeterPlan(usagePlans({ ...base, codex: claudeIn, grokBuildSignedIn: true }), 'codex')).toBe('codex')
+    expect(usageMeterPlan(usagePlans({ ...base, grokBuildSignedIn: true }), 'codex')).toBeNull()
+    expect(usagePlans({ ...base, codex: claudeIn })).toEqual({ grok: false, claude: false, claudeFirst: false, codex: true })
   })
 })

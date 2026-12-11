@@ -15,13 +15,15 @@ files:
 # The agents start these as their own processes, so they must be real files.
 # The Dock and menu bar icons are loaded by path, which needs a real file as well.
 # An unpacked module cannot import from inside the asar, so the Claude adapter's
-# dependencies (zod, diff) are unpacked with it.
+# dependencies (zod, diff) are unpacked with it. The Codex adapter is one bundled file;
+# it runs the native Codex binary from @openai/codex's platform package, unpacked with it.
 asarUnpack:
   - resources/icon.png
   - resources/bot-avatars/**
   - resources/trayTemplate*.png
   - node_modules/@agentclientprotocol/**
   - node_modules/@anthropic-ai/**
+  - node_modules/@openai/**
   - node_modules/zod/**
   - node_modules/diff/**
 # Electron's fuses, set in the binary before signing. Off: running the app as plain Node
