@@ -182,7 +182,7 @@ function Shell(): React.JSX.Element {
         </div>
         {showBrowser && (
           <div
-            className={`no-drag absolute top-0 left-0 z-10 h-full w-1.5 cursor-col-resize after:absolute after:inset-y-0 after:left-0 after:w-px hover:after:bg-accent-line ${
+            className={`no-drag absolute top-0 left-0 z-10 h-full w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-0 after:w-px hover:after:bg-accent-line ${
               dragging === 'browser' ? 'after:bg-accent-line' : ''
             }`}
             onPointerDown={(event) => startResize(event, 'browser')}

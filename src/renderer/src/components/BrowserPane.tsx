@@ -489,7 +489,7 @@ export function BrowserPane(): React.JSX.Element {
         </IconButton>
       </div>
       <div className="relative min-h-0 flex-1">
-        <div ref={hostRef} className="absolute inset-0" data-testid="browser-host" />
+        <div ref={hostRef} className="absolute inset-y-0 right-0 left-2" data-testid="browser-host" />
         {mode === 'comment' && hit && (
           <AnnotationLayer
             hit={hit}
