@@ -62,6 +62,17 @@ afterEach(() => {
 })
 
 describe('listChats', () => {
+  it('shares indexed results and reconciles external changes after a minute', async () => {
+    put('a', 'New', '2026-01-01T00:00:00.000Z', 1_700_000_000)
+    expect(await listChats('indexed')).toEqual([])
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+    try {
+      expect((await listChats('indexed'))[0]?.title).toBe('New')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('summarises each chat, newest first', async () => {
     put('a', 'Older', '2026-01-01T00:00:00.000Z', 1_700_000_000)
     put('b', 'Newer', '2026-01-02T00:00:00.000Z', 1_700_000_000)
@@ -104,11 +115,11 @@ describe('listChats', () => {
       chat.title = 'Renamed'
       chat.messages = []
     })
-    const list = await listChats()
+    const list = await listChats('indexed')
     expect(list[0]).toMatchObject({ id: 'a', title: 'Renamed', messageCount: 0 })
     expect(list).toHaveLength(2)
     await deleteChat('b')
-    expect((await listChats()).map((chat) => chat.id)).toEqual(['a'])
+    expect((await listChats('indexed')).map((chat) => chat.id)).toEqual(['a'])
   })
 })
 

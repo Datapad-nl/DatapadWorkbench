@@ -37,6 +37,12 @@ import { normalizePermissionMode } from '../../shared/types'
 import { splitBotMentions } from '../../shared/botMentions'
 import { streamStatuses, type StreamStatus } from './streamStatus'
 
+// Longer drafts cost more to parse and lay out. Done/error still flush immediately.
+export function nextStreamFlush(length: number, now: number, pending: number): number {
+  const delay = length < 4096 ? 50 : length < 16384 ? 100 : 150
+  return pending ? Math.min(pending, now + delay) : now + delay
+}
+
 type StreamState = {
   status: 'idle' | 'streaming' | 'error'
   draft: string
@@ -294,6 +300,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
   const openChatIdsRef = useRef(openChatIds)
   openChatIdsRef.current = openChatIds
   const [streams, setStreams] = useState<Record<string, StreamState>>({})
+  const streamsRef = useRef(streams)
+  streamsRef.current = streams
   // Follows `streams`, but stays the same object while only reply text arrives.
   const [statuses, setStatuses] = useState<Record<string, StreamStatus>>({})
   const nextStatuses = streamStatuses(statuses, streams)
@@ -369,9 +377,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
     }
   }, [])
 
-  const queueStreamFlush = useCallback(() => {
-    if (streamFlush.current) return
-    streamFlush.current = window.setTimeout(flushStreamBuf, 50)
+  const flushDue = useRef(0)
+  const queueStreamFlush = useCallback((chatId?: string) => {
+    const length = chatId ? streamsRef.current[chatId]?.draft.length ?? 0 : 0
+    const now = performance.now()
+    const due = nextStreamFlush(length, now, streamFlush.current ? flushDue.current : 0)
+    // A short reply or aside can bring a shared flush forward, never postpone it.
+    if (streamFlush.current && flushDue.current <= due) return
+    if (streamFlush.current) window.clearTimeout(streamFlush.current)
+    flushDue.current = due
+    streamFlush.current = window.setTimeout(flushStreamBuf, due - now)
   }, [flushStreamBuf])
 
   const applyChat = useCallback((chatId: string, chat: Chat) => {
@@ -670,7 +685,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
           const pending = deltaBuf.current[event.chatId]
           if (pending) pending.text += event.text
           else deltaBuf.current[event.chatId] = { turnId: event.turnId, text: event.text }
-          queueStreamFlush()
+          queueStreamFlush(event.chatId)
           return
         }
         case 'done': {

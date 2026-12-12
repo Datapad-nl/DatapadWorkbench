@@ -280,7 +280,7 @@ async function checkWatchedPrs(): Promise<void> {
   if (checking) return;
   checking = true;
   try {
-    for (const summary of await listChats()) {
+    for (const summary of await listChats("indexed")) {
       const before = summary.pr;
       // A busy chat is checked again next time, so nothing it should hear about is lost.
       if (!before?.watch || chatRunning(summary.id)) continue;

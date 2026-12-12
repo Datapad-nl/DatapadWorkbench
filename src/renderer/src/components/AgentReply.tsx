@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { replySteps } from '../../../shared/steps'
 import { Icon } from './icons'
 import { Markdown } from './Markdown'
@@ -12,7 +12,7 @@ const VISUAL_BLOCK = /```visual\n[\s\S]*?\n```/g
  * list of steps, folded once the run is done; the text after its last tool call
  * reads as the answer.
  */
-export function AgentReply({
+export const AgentReply = memo(function AgentReply({
   text,
   chatId,
   live = false
@@ -69,4 +69,4 @@ export function AgentReply({
       <Markdown text={answer} chatId={chatId} />
     </>
   )
-}
+})

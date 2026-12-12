@@ -4,7 +4,7 @@
  */
 export const STEP_BREAK = '\n\n<!--step-->\n\n'
 
-const STEP_SPLIT = /\s*<!--step-->\s*/
+const STEP_SPLIT = '<!--step-->'
 
 /** A reply cut at its step breaks; the last part is the answer. */
 export function replySteps(text: string): string[] {

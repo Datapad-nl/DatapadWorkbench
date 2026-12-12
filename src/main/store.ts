@@ -889,22 +889,56 @@ const summaries = new Map<
 
 /** Every chat's edits, read from the same cache as the summaries. */
 export async function listChatEdits(): Promise<ChatEdits[]> {
-  const ids = new Set((await listChats()).map((chat) => chat.id))
+  const ids = new Set((await listChats('indexed')).map((chat) => chat.id))
   return [...summaries.values()].map((entry) => entry.edits).filter((edits) => ids.has(edits.id))
 }
 
-export async function listChats(): Promise<ChatSummary[]> {
-  await mkdir(chatsDir(), { recursive: true })
-  const files = (await readdir(chatsDir())).filter((file) => file.endsWith('.json'))
+const changedChats = new Set<string>()
+let sortedChats: ChatSummary[] = []
+let indexedDir = ''
+let reconcileAt = 0
+
+async function saveChatFile(chat: Chat): Promise<void> {
+  await writeJson(chatPath(chat.id), chat)
+  changedChats.add(`${chat.id}.json`)
+}
+
+// Explicit listings still detect external edits immediately. Frequent internal
+// readers share the index and reconcile external changes once a minute.
+export function listChats(mode: 'fresh' | 'indexed' = 'fresh'): Promise<ChatSummary[]> {
+  return withLock(chatsDir(), () => refreshIndex(mode === 'fresh'))
+}
+
+async function refreshIndex(force: boolean): Promise<ChatSummary[]> {
+  const dir = chatsDir()
+  if (indexedDir !== dir) {
+    summaries.clear()
+    indexedDir = dir
+    reconcileAt = 0
+  }
+  const full = force || Date.now() >= reconcileAt
+  if (full) {
+    reconcileAt = 0
+    await mkdir(dir, { recursive: true })
+  }
+  if (!full && !changedChats.size) return sortedChats.slice()
+  const pending = [...changedChats]
+  changedChats.clear()
+  const files = full ? (await readdir(dir)).filter((file) => file.endsWith('.json')) : pending
   const stats = await Promise.all(files.map((file) => stat(join(chatsDir(), file)).catch(() => null)))
-  const chats: ChatSummary[] = []
   for (const [index, file] of files.entries()) {
     const info = stats[index]
-    if (!info) continue
+    if (!info) {
+      summaries.delete(file)
+      continue
+    }
     let entry = summaries.get(file)
     if (!entry || entry.ino !== info.ino || entry.mtimeMs !== info.mtimeMs || entry.size !== info.size) {
       const chat = await readJson<Chat | null>(join(chatsDir(), file), null).catch(() => null)
-      if (!chat) continue
+      if (!chat) {
+        summaries.delete(file)
+        continue
+      }
       entry = {
         ino: info.ino,
         mtimeMs: info.mtimeMs,
@@ -931,13 +965,18 @@ export async function listChats(): Promise<ChatSummary[]> {
       }
       summaries.set(file, entry)
     }
-    chats.push(entry.summary)
   }
-  const present = new Set(files)
-  for (const file of summaries.keys()) {
-    if (!present.has(file)) summaries.delete(file)
+  if (full) {
+    const present = new Set(files)
+    for (const file of summaries.keys()) {
+      if (!present.has(file)) summaries.delete(file)
+    }
+    reconcileAt = Date.now() + 60_000
   }
-  return chats.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  sortedChats = [...summaries.values()]
+    .map((entry) => entry.summary)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  return sortedChats.slice()
 }
 
 // Each chat's lowercased message text, kept until the chat changes. Reading imported
@@ -1003,7 +1042,7 @@ export async function createChat(
   }
   // An imported chat deleted here comes back from its session file with the same id.
   deletedChats.delete(chatId)
-  await withLock(chatId, () => writeJson(chatPath(chat.id), chat))
+  await withLock(chatId, () => saveChatFile(chat))
   await touchProject(projectId)
   return chat
 }
@@ -1021,7 +1060,7 @@ async function retitleChat(chatId: string, title: string): Promise<void> {
   await withLock(chatId, async () => {
     const chat = await readChat(chatId)
     if (!chat || chat.title !== GROK_DEFAULT_TITLE) return
-    await writeJson(chatPath(chatId), { ...chat, title })
+    await saveChatFile({ ...chat, title })
   })
 }
 
@@ -1047,7 +1086,7 @@ async function importGrokSessions(): Promise<void> {
   const sessions = await listGrokSessions()
   if (sessions.length === 0) return
   const projects = await loadProjects()
-  const chats = await listChats()
+  const chats = await listChats('indexed')
   const known = new Set(chats.map((chat) => chat.grokSessionId).filter(Boolean))
   const dismissed = await loadDismissedPaths()
   const restoring = await awaitingProjectsRestore(projects)
@@ -1092,7 +1131,7 @@ async function importClaudeSessions(): Promise<void> {
   if (projects.length === 0) return
   const sessions = await listClaudeSessions(projects.map((project) => project.path as string))
   if (sessions.length === 0) return
-  const known = new Set((await listChats()).map((chat) => chat.grokSessionId).filter(Boolean))
+  const known = new Set((await listChats('indexed')).map((chat) => chat.grokSessionId).filter(Boolean))
   for (const session of await importable(sessions)) {
     if (known.has(session.id)) continue
     const cwd = normalizeProjectPath(session.cwd)
@@ -1114,7 +1153,7 @@ export async function mutateChat(chatId: string, fn: (chat: Chat) => void): Prom
     if (!chat) throw new Error('Chat not found')
     fn(chat)
     const next = { ...chat, updatedAt: now() }
-    await writeJson(chatPath(chatId), next)
+    await saveChatFile(next)
     return next
   })
   await touchProject(next.projectId)
@@ -1128,6 +1167,7 @@ export async function deleteChat(chatId: string): Promise<void> {
   if (sessionId) await skipSessionImport(sessionId)
   await withLock(chatId, async () => {
     await rm(chatPath(chatId), { force: true })
+    changedChats.add(`${chatId}.json`)
   })
   await rm(attachmentsDir(chatId), { recursive: true, force: true })
 }
@@ -1155,7 +1195,7 @@ export async function snapshot(): Promise<{ projects: Project[]; chats: ChatSumm
   await syncClaudeSessions()
   const [projects, chats, settings, bots] = await Promise.all([
     listProjects(),
-    listChats(),
+    listChats('indexed'),
     getPublicSettings(),
     listBots()
   ])

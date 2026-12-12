@@ -5,7 +5,7 @@ const stub = vi.hoisted(() => ({ taskLine: null as string | null }))
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }))
 // Only the session-update bridge uses acp, and these tests don't start it.
 vi.mock('./acp', () => ({}))
-vi.mock('./taskProgress', () => ({ latestTaskLine: () => stub.taskLine }))
+vi.mock('./taskProgress', () => ({ latestTaskLine: async () => stub.taskLine }))
 
 import {
   bindSession,
@@ -42,16 +42,16 @@ function noteOtherChat(title: string): void {
 }
 
 describe('activity turn rows', () => {
-  it('keep a running turn, and its progress updates, through a clear', () => {
+  it('keep a running turn, and its progress updates, through a clear', async () => {
     startTurn({ chatId: 'chat-1', chatTitle: 'Chat 1', sessionId: 's1', prompt: 'Fix the build' })
     noteOtherChat('earlier')
 
     expect(clearActivity().events.map((event) => event.kind)).toEqual(['turn'])
 
     stub.taskLine = 'Running tests'
-    vi.advanceTimersByTime(2_000)
+    await vi.advanceTimersByTimeAsync(2_000)
     expect(hasRow('chat-1', 'taskfeed:chat-1')).toBe(true)
-    vi.advanceTimersByTime(60_000)
+    await vi.advanceTimersByTimeAsync(60_000)
     expect(hasRow('chat-1', 'heartbeat:chat-1')).toBe(true)
 
     finishTurn('chat-1', 'done')
@@ -60,7 +60,7 @@ describe('activity turn rows', () => {
     expect(turns[0]).toMatchObject({ status: 'done', title: 'Chat 1', detail: 'Fix the build' })
   })
 
-  it('never evict a running turn row', () => {
+  it('never evict a running turn row', async () => {
     startTurn({ chatId: 'chat-1', chatTitle: 'Chat 1', sessionId: 's1', prompt: 'Fix the build' })
     for (let index = 0; index < 450; index += 1) noteOtherChat(`notice ${index}`)
 
@@ -70,7 +70,7 @@ describe('activity turn rows', () => {
     expect(events.at(-1)?.title).toBe('notice 449')
 
     stub.taskLine = 'Running tests'
-    vi.advanceTimersByTime(2_000)
+    await vi.advanceTimersByTimeAsync(2_000)
     expect(hasRow('chat-1', 'taskfeed:chat-1')).toBe(true)
   })
 })

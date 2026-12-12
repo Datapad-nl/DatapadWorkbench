@@ -1,13 +1,36 @@
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'fs'
+import type { Stats } from 'fs'
+import { access, open, readFile, readdir, stat } from 'fs/promises'
 import { homedir } from 'os'
 import { isAbsolute, join, resolve } from 'path'
-import { findGrokSessionDir } from './sessions'
+import { grokHome } from './sessions'
 
 const TAIL_BYTES = 12_000
 
-function sessionCwd(dir: string): string | null {
+const sessionDirs = new Map<string, string>()
+
+async function findSession(id: string): Promise<string | null> {
+  const root = join(grokHome(), 'sessions')
+  const key = join(root, id)
+  const cached = sessionDirs.get(key)
+  const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
+  const valid = async (dir: string): Promise<boolean> =>
+    (await exists(join(dir, 'summary.json'))) || exists(join(dir, 'plan.md'))
+  if (cached && await valid(cached)) return cached
+  sessionDirs.delete(key)
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue
+    const dir = join(root, entry.name, id)
+    if (!await valid(dir)) continue
+    if (sessionDirs.size >= 256) sessionDirs.clear()
+    sessionDirs.set(key, dir)
+    return dir
+  }
+  return null
+}
+
+async function sessionCwd(dir: string): Promise<string | null> {
   try {
-    const summary = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')) as {
+    const summary = JSON.parse(await readFile(join(dir, 'summary.json'), 'utf8')) as {
       info?: { cwd?: unknown }
       cwd?: unknown
     }
@@ -45,30 +68,6 @@ export function outputPathsFromText(text: string, cwd: string | null): string[] 
   return found
 }
 
-function tail(path: string): string {
-  let size = 0
-  try {
-    const stat = statSync(path)
-    if (!stat.isFile() || stat.size <= 0) return ''
-    size = stat.size
-  } catch {
-    return ''
-  }
-  const length = Math.min(TAIL_BYTES, size)
-  const start = size - length
-  const buf = Buffer.alloc(length)
-  let fd: number | null = null
-  try {
-    fd = openSync(path, 'r')
-    readSync(fd, buf, 0, length, start)
-  } catch {
-    return ''
-  } finally {
-    if (fd !== null) closeSync(fd)
-  }
-  return buf.toString('utf8')
-}
-
 /** Terminal colour and cursor codes, which a log keeps but the chat cannot show. */
 // eslint-disable-next-line no-control-regex -- matching escape codes is the point
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g
@@ -82,28 +81,37 @@ export function lastLine(text: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1]! : null
 }
 
-function consider(path: string, since: number, best: { mtime: number; line: string }): void {
-  let mtime = 0
-  try {
-    const stat = statSync(path)
-    if (!stat.isFile()) return
-    mtime = stat.mtimeMs
-  } catch {
-    return
+async function newestLine(paths: string[], since: number): Promise<string | null> {
+  const candidates: { path: string; info: Stats }[] = []
+  for (const path of new Set(paths)) {
+    const info = await stat(path).catch(() => null)
+    if (info?.isFile() && info.size && info.mtimeMs >= since) candidates.push({ path, info })
   }
-  if (mtime < since) return
-  const line = lastLine(tail(path))
-  if (!line || mtime < best.mtime) return
-  best.mtime = mtime
-  best.line = line
+  // Prefer later candidates on ties, as before. Stop after the first usable tail.
+  candidates.reverse().sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)
+  for (const { path, info } of candidates) {
+    const file = await open(path, 'r').catch(() => null)
+    if (!file) continue
+    try {
+      const length = Math.min(TAIL_BYTES, info.size)
+      const buffer = Buffer.alloc(length)
+      const { bytesRead } = await file.read(buffer, 0, length, info.size - length)
+      const line = lastLine(buffer.toString('utf8', 0, bytesRead))
+      if (line) return line
+    } catch {
+      // Logs may disappear during a poll.
+    } finally {
+      await file.close()
+    }
+  }
+  return null
 }
 
-function terminalLogs(dir: string): string[] {
+async function terminalLogs(dir: string): Promise<string[]> {
   const folder = join(dir, 'terminal')
-  if (!existsSync(folder)) return []
   const logs: string[] = []
   try {
-    for (const name of readdirSync(folder)) {
+    for (const name of await readdir(folder)) {
       if (name.endsWith('.log')) logs.push(join(folder, name))
     }
   } catch {
@@ -112,25 +120,24 @@ function terminalLogs(dir: string): string[] {
   return logs
 }
 
-function childSessionDirs(dir: string): string[] {
+async function childSessionDirs(dir: string): Promise<string[]> {
   const folder = join(dir, 'subagents')
-  if (!existsSync(folder)) return []
   const dirs: string[] = []
   let names: string[] = []
   try {
-    names = readdirSync(folder)
+    names = await readdir(folder)
   } catch {
     return dirs
   }
   for (const name of names) {
     try {
-      const meta = JSON.parse(readFileSync(join(folder, name, 'meta.json'), 'utf8')) as {
+      const meta = JSON.parse(await readFile(join(folder, name, 'meta.json'), 'utf8')) as {
         status?: unknown
         child_session_id?: unknown
       }
       if (meta.status === 'completed' || meta.status === 'failed' || meta.status === 'cancelled') continue
       const id = typeof meta.child_session_id === 'string' ? meta.child_session_id : name
-      const child = findGrokSessionDir(id)
+      const child = await findSession(id)
       if (child) dirs.push(child)
     } catch {
       // not a subagent folder
@@ -144,16 +151,14 @@ function childSessionDirs(dir: string): string[] {
  * Looks at this session's terminal logs, live subagent sessions, and files
  * the running command redirects or tees into.
  */
-export function latestTaskLine(sessionId: string | null, hints: string, since: number): string | null {
+export async function latestTaskLine(sessionId: string | null, hints: string, since: number): Promise<string | null> {
   if (!sessionId) return null
-  const dir = findGrokSessionDir(sessionId)
+  const dir = await findSession(sessionId)
   if (!dir) return null
-  const cwd = sessionCwd(dir)
-  const best = { mtime: 0, line: '' }
-  const dirs = [dir, ...childSessionDirs(dir)]
-  for (const sessionDir of dirs) {
-    for (const log of terminalLogs(sessionDir)) consider(log, since, best)
+  const paths: string[] = []
+  for (const session of [dir, ...await childSessionDirs(dir)]) {
+    paths.push(...await terminalLogs(session))
   }
-  for (const path of outputPathsFromText(hints, cwd)) consider(path, since, best)
-  return best.line ? best.line : null
+  paths.push(...outputPathsFromText(hints, await sessionCwd(dir)))
+  return newestLine(paths, since)
 }

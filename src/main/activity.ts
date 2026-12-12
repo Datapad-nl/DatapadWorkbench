@@ -59,7 +59,7 @@ function taskHints(chatId: string): string {
   return bits.join('\n')
 }
 
-function taskLine(chatId: string, sessionId: string | null): string | null {
+function taskLine(chatId: string, sessionId: string | null): Promise<string | null> {
   const since = (turnStartedAt.get(chatId) ?? Date.now()) - 2_000
   return latestTaskLine(sessionId, taskHints(chatId), since)
 }
@@ -87,14 +87,18 @@ function publishTaskLine(chatId: string, line: string): void {
   })
 }
 
-function pollTask(chatId: string): void {
+const polling = new Set<string>()
+
+async function pollTask(chatId: string): Promise<void> {
+  if (polling.has(chatId)) return
   const turn = events.find((event) => event.coalesceKey === `turn:${chatId}`)
   if (!turn || turn.status !== 'running') {
     stopTaskPoll(chatId)
     return
   }
-  const line = taskLine(chatId, turn.sessionId)
-  if (!line) return
+  polling.add(chatId)
+  const line = await taskLine(chatId, turn.sessionId).catch(() => null).finally(() => polling.delete(chatId))
+  if (!line || turn.status !== 'running' || turn.coalesceKey !== `turn:${chatId}` || !events.includes(turn)) return
   const seen = taskSeen.get(chatId)
   if (line === seen) return
   taskSeen.set(chatId, line)
@@ -110,10 +114,10 @@ function stopTaskPoll(chatId: string): void {
 
 function startTaskPoll(chatId: string): void {
   stopTaskPoll(chatId)
-  pollTask(chatId)
+  void pollTask(chatId)
   taskPolls.set(
     chatId,
-    setInterval(() => pollTask(chatId), TASK_POLL_MS)
+    setInterval(() => void pollTask(chatId), TASK_POLL_MS)
   )
 }
 
@@ -121,7 +125,7 @@ function pulseQuiet(chatId: string): void {
   quietTimers.delete(chatId)
   const turn = events.find((event) => event.coalesceKey === `turn:${chatId}`)
   if (!turn || turn.status !== 'running') return
-  const line = taskLine(chatId, turn.sessionId)
+  const line = taskSeen.get(chatId)
   const label = line ? `${stillWorkingLabel(chatId)} · ${clipLine(line, 100)}` : stillWorkingLabel(chatId)
   emitActivity({
     kind: 'thought',

@@ -465,7 +465,7 @@ async function ownerFor(caller: Chat, project: unknown): Promise<Pick<Chat, "pro
 export async function listProjectChats(from: unknown, project?: unknown): Promise<unknown> {
   const caller = await callerChat(from);
   const owner = await ownerFor(caller, project);
-  const chats = (await listChats()).filter((chat) => sameOwner(chat, owner));
+  const chats = (await listChats("indexed")).filter((chat) => sameOwner(chat, owner));
   return {
     chats: chats.map((chat) => ({
       id: chat.id,
@@ -493,7 +493,7 @@ export async function listProjectChats(from: unknown, project?: unknown): Promis
 async function findProjectChat(owner: Pick<Chat, "projectId" | "botId">, value: unknown): Promise<Chat> {
   const wanted = typeof value === "string" ? value.trim() : "";
   if (!wanted) throw new Error("Pass a chat id or title.");
-  const chats = (await listChats()).filter((chat) => sameOwner(chat, owner));
+  const chats = (await listChats("indexed")).filter((chat) => sameOwner(chat, owner));
   const lower = wanted.toLowerCase();
   const match =
     chats.find((chat) => chat.id === wanted) ??
@@ -706,7 +706,7 @@ function admittedOf(chatId: string): Map<string, number> {
 
 /** How many subagents of a chat run now: its workers and the agents Claude Code started in it. */
 async function runningSubagents(chatId: string): Promise<number> {
-  const workers = (await listChats()).filter(
+  const workers = (await listChats("indexed")).filter(
     (item) => item.parentChatId === chatId && chatRunning(item.id),
   ).length;
   return (
@@ -975,7 +975,7 @@ export async function ensureChief(): Promise<void> {
 export async function setHeartbeat(botId: string, on: boolean): Promise<void> {
   const bot = await getBot(botId);
   if (!bot.chief) throw new Error("Only the chief of staff has a heartbeat.");
-  const beats = (await listChats()).filter((chat) => chat.botId === bot.id && chat.schedule?.heartbeat);
+  const beats = (await listChats("indexed")).filter((chat) => chat.botId === bot.id && chat.schedule?.heartbeat);
   if (on && beats.length === 0) await scheduleHeartbeat(bot);
   if (!on) for (const chat of beats) await stopSchedule(chat.id);
 }
@@ -1160,7 +1160,7 @@ async function runDueSchedules(): Promise<void> {
       await recordInterruptedRuns();
     }
     const now = new Date();
-    for (const summary of await listChats()) {
+    for (const summary of await listChats("indexed")) {
       // Busy with the last run or the user: try again on the next check.
       if (chatRunning(summary.id)) continue;
       const nextRunAt = summary.schedule?.nextRunAt;
@@ -1334,7 +1334,7 @@ async function recordFailedRun(chatId: string, what: string, error: unknown): Pr
  * run tells the user too, since a run that never finished would otherwise go unnoticed.
  */
 async function recordInterruptedRuns(): Promise<void> {
-  for (const summary of await listChats()) {
+  for (const summary of await listChats("indexed")) {
     const run = summary.unattended;
     if (!run || chatRunning(summary.id)) continue;
     const what = run.kind === "schedule" ? "The scheduled run" : "The follow-up";
