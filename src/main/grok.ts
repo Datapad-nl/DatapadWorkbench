@@ -1344,7 +1344,7 @@ async function promptTurn(turn: Turn, followUp?: FollowUp): Promise<Chat | null>
       ? await step(turn, askedFromConversation(chat.replyTo, chat.askedAfter))
       : null
   const handed = carried ?? askedFrom
-  const design = isSlashCommand(userText) ? '' : await step(turn, designContext(chat.projectId, chat.id))
+  const design = isSlashCommand(userText) ? '' : await step(turn, designContext(chat.projectId, chat.id, chat.botId))
   const cued = [handed, design, moded].filter(Boolean).join('\n\n')
 
   // From here the agent owns the turn. Nothing is awaited until the prompt is sent.

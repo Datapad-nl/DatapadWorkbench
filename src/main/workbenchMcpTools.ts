@@ -177,6 +177,21 @@ const AGENT = {
 
 export const WORKBENCH_TOOLS: McpTool[] = [
   {
+    name: 'validate_design',
+    description: 'Validate Google DESIGN.md and return warnings. Omit source to check the current design.',
+    inputSchema: { type: 'object', properties: { source: { type: 'string', maxLength: 150000 } }, additionalProperties: false }
+  },
+  {
+    name: 'export_pdf',
+    description: 'Render a plain-text A4 PDF with the selected design or Harbour. Return a new local chat file path.',
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string', maxLength: 200 }, body: { type: 'string', maxLength: 149799 } },
+      required: ['title', 'body'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'show_visual',
     description:
       'Show a visual inline in the chat: a chart, diagram, table or UI mock-up. Pass one self-contained HTML document. Inline <script> and <style> work; scripts and styles may also load from cdn.jsdelivr.net, cdnjs.cloudflare.com or unpkg.com, and fonts from Google Fonts. Images must be inline: data: or blob: URLs, or inline SVG. Nothing else on the network is reachable, and the page runs in a sandbox with no storage. Use it when a picture explains the answer better than text. The user sees it in your reply where you call it.',

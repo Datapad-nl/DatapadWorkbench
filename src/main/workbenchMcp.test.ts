@@ -7,7 +7,13 @@ const fake = vi.hoisted(() => ({
   delegateDone: false,
   chat: { botId: undefined as string | undefined, projectId: 'p', replyTo: undefined as string | undefined }
 }))
-vi.mock('./store', () => ({ getChat: async (chatId: string) => ({ id: chatId, ...fake.chat }) }))
+vi.mock('./store', () => ({
+  getChat: async (chatId: string) => ({ id: chatId, ...fake.chat }),
+  saveAttachment: async ({ chatId, name }: { chatId: string; name: string }) => ({ path: chatId + '/' + name })
+}))
+vi.mock('./design', () => ({
+  designPdf: async (owner: { id: string }) => ({ bytes: Buffer.from('pdf'), system: owner.id, warnings: [] })
+}))
 
 vi.mock('./browser', () => ({
   getBrowserState: () => ({ url: 'about:blank' }),
@@ -168,7 +174,21 @@ describe('Workbench MCP over HTTP', () => {
     const asked = await names()
     expect(asked).not.toContain('ask_bot')
     expect(asked).not.toContain('notify')
-    expect(asked).toContain('request_secret')
+    expect(asked).toEqual(expect.arrayContaining(['request_secret', 'validate_design', 'export_pdf']))
+  })
+
+  it('binds both the report design and its output to the calling chat', async () => {
+    const res = await post('workbench', {
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: { name: 'export_pdf', arguments: { from: 'other', path: '/other', title: 'Title', body: 'Text' } }
+    })
+    expect(await events(res)).toEqual([{
+      jsonrpc: '2.0', id: 22, result: { content: [{ type: 'text', text: JSON.stringify({
+        path: 'chat-1/Report.pdf', system: 'chat-1', warnings: []
+      }, null, 2) }] }
+    }])
   })
 
   it('runs a tool for the chat of the token, whatever the arguments name', async () => {

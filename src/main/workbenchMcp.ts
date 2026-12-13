@@ -33,7 +33,8 @@ import {
 } from './chatTools'
 import { linkPr, prStatus, unlinkCallerPr } from './pullRequests'
 import { cancelSecret, requestSecret, waitForSecret } from './secretTools'
-import { getChat } from './store'
+import { designPdf, validateDesign } from './design'
+import { getChat, saveAttachment } from './store'
 import { BOT_RUN_TOOLS, BROWSER_TOOLS, PROJECT_CHAT_TOOLS, WORKBENCH_TOOLS, type McpTool } from './workbenchMcpTools'
 
 /**
@@ -99,6 +100,13 @@ async function secret(args: Args, from: string, signal: AbortSignal): Promise<un
 }
 
 async function workbenchTool(name: string, args: Args, from: string, signal: AbortSignal): Promise<unknown> {
+  if (name === 'validate_design' || name === 'export_pdf') {
+    const owner = await getChat(from)
+    if (name === 'validate_design') return validateDesign(owner, args.source)
+    const { bytes, system, warnings } = await designPdf(owner, args.title, args.body, signal)
+    const { path } = await saveAttachment({ chatId: from, name: 'Report.pdf', mimeType: 'application/pdf', bytes })
+    return { path, system, warnings }
+  }
   if (name === 'show_visual') {
     // The app picks the HTML up from the tool call itself and draws it in the chat.
     if (!String(args.html ?? '').trim()) throw new Error('Pass the HTML to show.')

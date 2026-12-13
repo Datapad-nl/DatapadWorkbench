@@ -11,7 +11,12 @@ function colorLine(source: string, name: string, hex: string) {
 }
 const initial = { source: starter, decisions: '' }
 const request = (r: DesignRequest) => window.workbench.design(r)
-type Props = { project: string | null; chat: string | null; extract?: (text: string) => Promise<boolean> }
+type Props = {
+  bot?: string | null
+  project: string | null
+  chat: string | null
+  extract?: (text: string) => Promise<boolean>
+}
 export function DesignLibrary(props: Props) {
   const [open, setOpen] = useState(false)
   return (
@@ -32,7 +37,7 @@ export function DesignLibrary(props: Props) {
   )
 }
 
-function Editor({ project, chat, close, extract }: Props & { close: () => void }) {
+function Editor({ bot, project, chat, close, extract }: Props & { close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [library, setLibrary] = useState<DesignResult>({})
   const [id, setId] = useState('')
@@ -72,7 +77,7 @@ function Editor({ project, chat, close, extract }: Props & { close: () => void }
     setDirty(false)
     setTab('DESIGN.md')
   }
-  const projectKey = 'project:' + project,
+  const projectKey = bot ? 'bot:' + bot : 'project:' + project,
     chatKey = 'chat:' + chat
   useEffect(() => {
     ref.current?.showModal()
@@ -178,8 +183,8 @@ function Editor({ project, chat, close, extract }: Props & { close: () => void }
             </option>
             {options}
           </select>
-          {project && selector(projectKey, 'Project', 'None')}
-          {chat && selector(chatKey, 'Chat', 'Use project')}
+          {(bot || project) && selector(projectKey, bot ? 'Bot default' : 'Project', 'None')}
+          {chat && selector(chatKey, 'Chat', bot ? 'Use bot default' : 'Use project')}
         </div>
         <div className="grid min-h-64 flex-1 grid-cols-2 gap-4">
           <section className="flex min-w-0 flex-col gap-2">
@@ -352,7 +357,7 @@ function Editor({ project, chat, close, extract }: Props & { close: () => void }
               void run(async () => {
                 show(await request({ action: 'save', id, design }))
                 await refresh()
-                setStatus('Saved. Choose a project or chat above to apply.')
+                setStatus('Saved. Choose a default or chat above to apply.')
               })
             }
           >
