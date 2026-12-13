@@ -1,3 +1,4 @@
+import { DesignLibrary } from './DesignLibrary'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PROJECT_COLORS, resolveProjectColor } from '../../../shared/projectColor'
@@ -632,6 +633,8 @@ export function Sidebar(): React.JSX.Element | null {
     projects,
     chats,
     activeProjectId,
+    activeChatId,
+    sendMessage,
     settings,
     selectProject,
     createChat,
@@ -1145,6 +1148,7 @@ export function Sidebar(): React.JSX.Element | null {
         )}
       </div>
 
+      <DesignLibrary project={activeProjectId} chat={activeChatId} extract={activeChatId ? text => sendMessage(activeChatId,text) : undefined} />
       <div className="no-drag flex h-14 shrink-0 items-center gap-2.5 border-t border-line px-3">
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-raised text-[11px] font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]">
           {initials(account ?? 'Workbench')}

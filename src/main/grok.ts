@@ -96,6 +96,7 @@ import { cancelChatQuestions, cancelSessionQuestions, pendingQuestionRequests } 
 import { cancelContinuation } from './secretTools'
 import { clearGrokPlanApproval, grokBuildSignedIn, readGrokPlan } from './sessions'
 import { chatWorkingDir, isolateChatIfNeeded } from './git'
+import { designContext } from './design'
 import { projectSessionRules } from './intake'
 import {
   getApiKey,
@@ -1343,7 +1344,8 @@ async function promptTurn(turn: Turn, followUp?: FollowUp): Promise<Chat | null>
       ? await step(turn, askedFromConversation(chat.replyTo, chat.askedAfter))
       : null
   const handed = carried ?? askedFrom
-  const cued = handed ? `${handed}\n\n${moded}` : moded
+  const design = isSlashCommand(userText) ? '' : await step(turn, designContext(chat.projectId, chat.id))
+  const cued = [handed, design, moded].filter(Boolean).join('\n\n')
 
   // From here the agent owns the turn. Nothing is awaited until the prompt is sent.
   turn.phase = 'streaming'

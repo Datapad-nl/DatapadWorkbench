@@ -62,7 +62,9 @@ async function unwrap<T>(answer: Promise<{ value: T } | { error: string }>): Pro
   return result.value
 }
 
+import type { DesignRequest, DesignResult } from '../shared/design'
 const api = {
+  design: (request: DesignRequest): Promise<DesignResult> => ipcRenderer.invoke('design:request', request),
   getWorkspace: () => ipcRenderer.invoke('workspace:get'),
   createProject: (input: CreateProjectInput) => ipcRenderer.invoke('project:create', input),
   updateProject: (input: UpdateProjectInput) => ipcRenderer.invoke('project:update', input),

@@ -1,3 +1,4 @@
+import { designRequest } from './design'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { writeFile } from 'fs/promises'
 import { basename, join } from 'path'
@@ -444,6 +445,7 @@ export function registerIpc(show: () => boolean): void {
     emit({ type: 'question-clear', chatId: shownChat(request), requestId: request.requestId })
   })
 
+  ipcMain.handle('design:request', (_event, request) => designRequest(request))
   ipcMain.handle('workspace:get', async () => {
     const current = await snapshot()
     return { ...current, indexes: await collectIndexes(current.projects) }
