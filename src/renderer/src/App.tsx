@@ -54,7 +54,7 @@ function Shell(): React.JSX.Element {
     showBrowser,
     showFiles, setShowFiles, swapRightPanes,
     activeProjectId, projects, chats,
-    showGit,
+    showGit, setShowGit,
     showKnowledge,
     rightPaneOrder,
     activeBotId,
@@ -164,7 +164,7 @@ function Shell(): React.JSX.Element {
         aria-hidden={!showFiles}
       >
         {showFiles && (
-          <FilesPane key={JSON.stringify(scope)} scope={scope} selected={selected} onOpen={onOpen}
+          <FilesPane openGit={() => setShowGit(true)} key={JSON.stringify(scope)} scope={scope} selected={selected} onOpen={onOpen}
             title={chat?.worktreeBranch || project?.name} close={() => setShowFiles(false)}
             swap={showGit || showActivity || showKnowledge || showBrowser ? swapRightPanes : undefined} />
         )}

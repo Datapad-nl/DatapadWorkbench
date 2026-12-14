@@ -1,3 +1,6 @@
+import type { GitFile } from './types'
+
+export type ExplorerStatus = { branch: string | null; files: GitFile[] }
 export type FileScope = { projectId: string; chatId?: string }
 export type FileEntry = { name: string; directory: boolean }
 export type FileEdit = { original: string; content: string }

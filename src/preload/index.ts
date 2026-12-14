@@ -1,5 +1,5 @@
 import type { GrammarCatalog } from '../shared/grammarCatalog'
-import type { FileEdit, FileEntry, FileScope } from '../shared/explorer'
+import type { ExplorerStatus, FileEdit, FileEntry, FileScope } from '../shared/explorer'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { BackgroundTask, BackgroundTasksFeed } from '../shared/backgroundTasks'
 import type { BuiltinAgent, BuiltinAgentsFeed } from '../shared/builtinAgents'
@@ -71,6 +71,8 @@ const api = {
     ipcRenderer.invoke('grammars:download', version, id),
   readProjectImage: (scope: FileScope, path: string): Promise<string> =>
     ipcRenderer.invoke('files:image', scope, path),
+  getExplorerStatus: (scope: FileScope): Promise<ExplorerStatus | null> =>
+    ipcRenderer.invoke('files:status', scope),
   listFolder: (scope: FileScope, path: string): Promise<FileEntry[]> =>
     ipcRenderer.invoke('files:list', scope, path),
   editFile: (scope: FileScope, path: string, edit?: FileEdit): Promise<string> =>

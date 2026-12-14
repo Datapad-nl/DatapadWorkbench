@@ -337,11 +337,11 @@ function parseStatus(stdout: string): {
     const y = entry[1]
     const firstPath = entry.slice(3)
     const renamed = x === 'R' || x === 'C' || y === 'R' || y === 'C'
-    let path = firstPath
+    const path = firstPath
     let oldPath: string | null = null
     if (renamed && parts[i + 1]) {
-      oldPath = firstPath
-      path = parts[i + 1]
+      // In porcelain -z output the destination comes first, then the original path.
+      oldPath = parts[i + 1]
       i += 1
     }
     if (path) {
@@ -480,6 +480,33 @@ async function readMergeTarget(
   const count = await runGit(projectPath, ['rev-list', '--count', `${into}..${branch}`])
   if (count.code !== 0) return null
   return { into, commits: Number(count.stdout.trim()) || 0 }
+}
+
+// Keep the explorer relative to its folder even when it is below the repository root.
+export async function getExplorerStatus(projectId: string, chatId?: string) {
+  const repo = await resolveRepo(projectId, chatId)
+  if ('snapshot' in repo || (chatId && repo.chatId !== chatId)) return null
+  const [status, prefix] = await Promise.all([
+    runGit(repo.path, ['--no-optional-locks', 'status', '--porcelain=v1', '-b', '-z', '--untracked-files=all', '--', '.']),
+    runGit(repo.path, ['rev-parse', '--show-prefix'])
+  ])
+  if (status.code !== 0 || prefix.code !== 0) throw new Error('Could not read Git status.')
+  const base = prefix.stdout.replace(/\n$/, '')
+  const { branch, detached, files } = parseStatus(status.stdout)
+  // Git can list one path twice, e.g. a staged deletion with an untracked replacement.
+  const relative = new Map<string, GitFile>()
+  for (const file of files) {
+    if (!file.path.startsWith(base)) continue
+    const path = file.path.slice(base.length)
+    const previous = relative.get(path)
+    relative.set(path, {
+      path,
+      staged: file.staged ?? previous?.staged ?? null,
+      unstaged: file.unstaged ?? previous?.unstaged ?? null,
+      oldPath: file.oldPath?.startsWith(base) ? file.oldPath.slice(base.length) : previous?.oldPath ?? null
+    })
+  }
+  return { branch: detached ? 'Detached HEAD' : branch, files: [...relative.values()] }
 }
 
 export async function getGitSnapshot(projectId: string, chatId?: string | null): Promise<GitSnapshot> {

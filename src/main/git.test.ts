@@ -1,14 +1,17 @@
 import { execFileSync } from 'child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat } from '../shared/types'
 
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }))
-vi.mock('./store', () => ({ getChat: async () => null, listProjects: async () => [] }))
+vi.mock('./store', () => ({
+  getChat: async () => ({ projectId: 'demo', worktreePath: join(root, 'tree') }),
+  listProjects: async () => [{ id: 'demo', path: project }]
+}))
 
-import { isolateChatIfNeeded, uncommittedPaths } from './git'
+import { getExplorerStatus, isolateChatIfNeeded, uncommittedPaths } from './git'
 
 let root = ''
 let project = ''
@@ -63,5 +66,46 @@ describe('uncommittedPaths', () => {
     execFileSync('mkdir', [join(project, 'sub')])
     writeFileSync(join(project, 'sub', 'b.txt'), 'b')
     expect(await uncommittedPaths(join(project, 'sub'), ['b.txt'])).toEqual(['b.txt'])
+  })
+})
+
+describe('Git status in Files', () => {
+  it('uses the rename destination and retains both stages', async () => {
+    git(project, 'mv', 'a.txt', 'new name.txt')
+    writeFileSync(join(project, 'new name.txt'), 'edited')
+    const status = await getExplorerStatus('demo')
+    expect(status?.files).toEqual([
+      { path: 'new name.txt', oldPath: 'a.txt', staged: 'renamed', unstaged: 'modified' }
+    ])
+  })
+
+  it('lists nested untracked files relative to the project and excludes ignored and sibling paths', async () => {
+    writeFileSync(join(project, 'a.txt'), 'outside')
+    writeFileSync(join(project, '.gitignore'), 'ignored.txt\n')
+    project = join(project, 'sub folder')
+    mkdirSync(join(project, 'src'), { recursive: true })
+    writeFileSync(join(project, 'src', 'new.ts'), 'test')
+    writeFileSync(join(project, 'ignored.txt'), 'test')
+    expect((await getExplorerStatus('demo'))?.files).toEqual([
+      { path: 'src/new.ts', oldPath: null, staged: null, unstaged: 'untracked' }
+    ])
+  })
+
+  it('counts a staged deletion and its untracked replacement once', async () => {
+    git(project, 'rm', '--cached', 'a.txt')
+    writeFileSync(join(project, 'a.txt'), 'replacement')
+    expect((await getExplorerStatus('demo'))?.files).toEqual([
+      { path: 'a.txt', oldPath: null, staged: 'deleted', unstaged: 'untracked' }
+    ])
+  })
+
+  it('keeps chat worktree deletions out of the main checkout', async () => {
+    const tree = join(root, 'tree')
+    git(project, 'worktree', 'add', '-q', '-b', 'test-files', tree)
+    rmSync(join(tree, 'a.txt'))
+    expect(await getExplorerStatus('demo', 'chat')).toMatchObject({
+      branch: 'test-files', files: [{ path: 'a.txt', unstaged: 'deleted' }]
+    })
+    expect((await getExplorerStatus('demo'))?.files).toEqual([])
   })
 })

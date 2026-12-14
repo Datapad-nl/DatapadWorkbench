@@ -226,6 +226,7 @@ import {
   discardGitPath,
   getGitDiff,
   getGitSnapshot,
+  getExplorerStatus,
   getGitSummaries,
   removeChatWorktree,
   setGitActiveProject,
@@ -521,6 +522,7 @@ export function registerIpc(show: () => boolean): void {
   ipcMain.handle('grammars:download', (_, version, id) => catalog.download(version, id))
 
   ipcMain.handle('files:image', (_, scope, path) => readProjectImage(scope, path))
+  ipcMain.handle('files:status', (_, scope) => getExplorerStatus(scope.projectId, scope.chatId))
   ipcMain.handle('files:list', (_, scope, path) => listFolder(scope, path))
   ipcMain.handle('files:edit', (_, scope, path, edit) => editFile(scope, path, edit))
 

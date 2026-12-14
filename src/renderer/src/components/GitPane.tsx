@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   GitActionResult,
-  GitChangeKind,
   GitDiffResult,
   GitFile,
   GitGraphNode,
   GitSnapshot
 } from '../../../shared/types'
+import { letter } from '../fileStatus'
 import { useWorkspace } from '../workspace'
 import { CodeDiff } from './CodeDiff'
 import { IconButton } from './icons'
@@ -30,17 +30,6 @@ const empty: GitSnapshot = {
 }
 
 const LANE_COLORS = ['#c4a35a', '#7aa2c4', '#8fbf8f', '#c47aa2', '#c48f5a', '#8f8fc4']
-
-function letter(kind: GitChangeKind | null): string {
-  if (kind === 'conflict') return 'U'
-  if (kind === 'untracked') return '?'
-  if (kind === 'added') return 'A'
-  if (kind === 'deleted') return 'D'
-  if (kind === 'renamed') return 'R'
-  if (kind === 'copied') return 'C'
-  if (kind === 'modified') return 'M'
-  return ''
-}
 
 function reasonCopy(snapshot: GitSnapshot): string {
   if (snapshot.reason === 'no-folder') return 'Attach a folder to this project to use git.'
@@ -97,6 +86,7 @@ export function GitPane(): React.JSX.Element {
     chats,
     activeProjectId,
     activeChatId,
+    showFiles,
     showGit,
     showBrowser,
     showActivity,
@@ -122,7 +112,7 @@ export function GitPane(): React.JSX.Element {
     snapshot.projectId === activeProjectId && (snapshot.chatId ?? null) === gitChatId
       ? snapshot
       : empty
-  const otherPanes = showBrowser || showActivity || showKnowledge
+  const otherPanes = showFiles || showBrowser || showActivity || showKnowledge
   const viewKey = `${activeProjectId}:${gitChatId}`
   const viewRef = useRef(viewKey)
 
@@ -131,7 +121,7 @@ export function GitPane(): React.JSX.Element {
   }, [viewKey])
 
   useEffect(() => {
-    if (!showGit) {
+    if (!showGit && !showFiles) {
       void window.workbench.setGitActiveProject(null)
       return
     }
@@ -139,7 +129,7 @@ export function GitPane(): React.JSX.Element {
     return () => {
       void window.workbench.setGitActiveProject(null)
     }
-  }, [showGit, activeProjectId, gitChatId])
+  }, [showGit, showFiles, activeProjectId, gitChatId])
 
   useEffect(() => {
     setSelected(null)

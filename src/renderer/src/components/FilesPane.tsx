@@ -1,5 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
-import { editorLanguage, imageMime, type FileEntry, type FileScope } from '../../../shared/explorer'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { editorLanguage, imageMime, type ExplorerStatus, type FileEntry, type FileScope } from '../../../shared/explorer'
+import type { GitFile } from '../../../shared/types'
+import { changeColor, changeLabel, indexChanges, letter } from '../fileStatus'
 import { matchGrammar } from '../languages/grammar'
 import { useLanguages } from '../languages/storage'
 import { Icon, IconButton } from './icons'
@@ -9,7 +11,21 @@ import { ImagePreview, MarkdownPreview } from './FilePreview'
 
 const SourceEditor = lazy(() => import('./SourceEditor'))
 
+function StatusMark({ file }: { file: GitFile }) {
+  const conflict = file.staged === 'conflict' || file.unstaged === 'conflict'
+  return (
+    <span className={'ml-auto flex shrink-0 items-center gap-1 font-mono text-[11px] font-semibold ' + changeColor(file)}
+      aria-label={changeLabel(file)}>
+      {conflict ? 'U' : <>
+        {file.staged && <><Icon name="check" size={11} />{letter(file.staged)}</>}
+        {letter(file.unstaged)}
+      </>}
+    </span>
+  )
+}
+
 type TreeProps = {
+  changes: ReturnType<typeof indexChanges>
   scope: FileScope
   selected?: string
   onOpen: (path: string) => void
@@ -36,11 +52,14 @@ function Folder({ path, ...tree }: TreeProps & { path: string }) {
   }
   return entries.map(({ name, directory }) => {
     const child = path ? path + '/' + name : name
+    const file = tree.changes.byPath.get(child)
+    const count = directory && tree.changes.folders.get(child)
+    const detail = file ? changeLabel(file) : count ? count + ' uncommitted' : ''
     const open = expanded[child] ?? false
     return (
       <div key={child}>
         <button
-          title={child}
+          title={detail ? child + ' · ' + detail : child}
           aria-expanded={directory ? open : undefined}
           aria-current={tree.selected === child}
           className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left hover:bg-raised aria-current:bg-accent/15 aria-current:text-accent"
@@ -48,7 +67,10 @@ function Folder({ path, ...tree }: TreeProps & { path: string }) {
         >
           {directory && <Icon name={open ? 'chevronDown' : 'chevron'} size={12} className="shrink-0 text-muted" />}
           <Icon name={directory ? 'folder' : 'file'} className={directory ? 'shrink-0 text-muted' : 'ml-[18px] shrink-0 text-faint'} />
-          <span className="truncate">{name}</span>
+          <span className={'truncate ' + (file ? changeColor(file) : '')}>{name}</span>
+          {file && <StatusMark file={file} />}
+          {count && !open && <span className="ml-auto shrink-0 font-mono text-[11px] text-accent"
+            aria-label={detail}>{count}</span>}
         </button>
         {directory && open && <div className="ml-3 border-l border-line"><Folder {...tree} path={child} /></div>}
       </div>
@@ -56,7 +78,40 @@ function Folder({ path, ...tree }: TreeProps & { path: string }) {
   })
 }
 
-export function FilesPane({ scope, selected, onOpen, title, close, swap }: {
+function ChangedFiles({ files, selected, onOpen, openGit }: {
+  files: GitFile[]
+  selected?: string
+  onOpen: (path: string) => void
+  openGit: () => void
+}) {
+  if (!files.length) return <p className="p-2 text-muted">Working tree clean.</p>
+  return (
+    <>
+      {files.map(file => {
+        const { path } = file
+        const split = path.lastIndexOf('/')
+        const deleted = (file.unstaged ?? file.staged) === 'deleted'
+        return (
+          <button key={path} aria-current={path === selected}
+            title={path + ' · ' + changeLabel(file) + (deleted ? ' · Open Git' : '')}
+            onClick={() => deleted ? openGit() : onOpen(path)}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-raised aria-current:bg-accent/15">
+            <Icon name="file" className="shrink-0 text-muted" />
+            <span className="min-w-0">
+              <span className={'block truncate ' + changeColor(file) + (deleted ? ' line-through' : '')}>{path.slice(split + 1)}</span>
+              {split >= 0 && <span className="block truncate text-[11px] text-muted">{path.slice(0, split)}</span>}
+            </span>
+            <StatusMark file={file} />
+          </button>
+        )
+      })}
+      <p className="px-2 py-2 text-[11px] text-muted">✓ Staged · Hover for details</p>
+    </>
+  )
+}
+
+export function FilesPane({ scope, selected, onOpen, title, close, swap, openGit }: {
+  openGit: () => void
   scope: FileScope | null
   selected?: string
   onOpen: (path: string) => void
@@ -65,6 +120,39 @@ export function FilesPane({ scope, selected, onOpen, title, close, swap }: {
   swap?: () => void
 }) {
   const [revision, refresh] = useState(0)
+  const [status, setStatus] = useState<ExplorerStatus | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [onlyChanges, setOnlyChanges] = useState(false)
+  const changes = useMemo(() => indexChanges(status?.files ?? []), [status])
+  useEffect(() => {
+    if (!scope) return
+    let current = true
+    void window.workbench.getExplorerStatus(scope).then(next => {
+      if (!current) return
+      setStatus(next)
+      setFailed(false)
+    }, () => {
+      if (!current) return
+      setStatus(null)
+      setFailed(true)
+    })
+    return () => { current = false }
+  }, [scope, revision])
+
+  useEffect(() => {
+    if (!scope) return
+    const sync = () => refresh(n => n + 1)
+    const unsubscribe = window.workbench.onGitSnapshot(next => {
+      if (next.projectId === scope.projectId && next.chatId === (scope.chatId ?? null)) sync()
+    })
+    window.addEventListener('focus', sync)
+    window.addEventListener('workbench:file-saved', sync)
+    return () => {
+      unsubscribe()
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('workbench:file-saved', sync)
+    }
+  }, [scope])
   return (
     <section className="flex h-full flex-col bg-sidebar text-[12px]">
       <header className="drag flex h-titlebar shrink-0 items-center gap-2 border-b border-line px-3">
@@ -76,8 +164,28 @@ export function FilesPane({ scope, selected, onOpen, title, close, swap }: {
           <IconButton icon="close" label="Close Files" onClick={close} />
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto p-2">
-        {scope ? <Folder path="" scope={scope} revision={revision} selected={selected} onOpen={onOpen} />
+      {failed && <p className="px-3 py-2 text-muted">Git status unavailable.</p>}
+      {status && (
+        <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1 text-[11px] text-muted">
+          <button onClick={openGit} title={'Open Git · ' + (status.branch ?? 'Repository')}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 hover:bg-raised hover:text-ink">
+            <Icon name="branch" size={12} className="shrink-0" />
+            <span className="truncate">{status.branch ?? 'Git'}</span>
+          </button>
+          <button aria-pressed={onlyChanges} onClick={() => setOnlyChanges(value => !value)}
+            title={onlyChanges ? 'Show all files' : 'Show uncommitted changes'}
+            className="flex shrink-0 items-center gap-1.5 rounded px-2 py-1 hover:bg-raised hover:text-ink aria-pressed:bg-accent-soft aria-pressed:text-accent">
+            Changes <span className="font-mono">{status.files.length}</span>
+          </button>
+        </div>
+      )}
+      {status && onlyChanges && (
+        <div className="min-h-0 flex-1 overflow-auto p-2">
+          <ChangedFiles files={status.files} selected={selected} onOpen={onOpen} openGit={openGit} />
+        </div>
+      )}
+      <div className={status && onlyChanges ? 'hidden' : 'min-h-0 flex-1 overflow-auto p-2'}>
+        {scope ? <Folder changes={changes} path="" scope={scope} revision={revision} selected={selected} onOpen={onOpen} />
           : <p className="p-2 text-muted">Select a project folder.</p>}
       </div>
     </section>
@@ -123,6 +231,7 @@ export function useFileEditor(scope: FileScope | null) {
     try {
       const content = doc.original.includes('\r\n') ? doc.text.replace(/\r?\n/g, '\r\n') : doc.text
       const original = await window.workbench.editFile(scope, doc.path, { original: doc.original, content })
+      window.dispatchEvent(new Event('workbench:file-saved'))
       setDocuments(prev => {
         const current = prev[key]
         if (!current) return prev
