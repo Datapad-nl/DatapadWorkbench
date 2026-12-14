@@ -140,6 +140,7 @@ type WorkspaceContextValue = {
   showUsage: boolean
   showActivity: boolean
   showBrowser: boolean
+  showFiles: boolean
   showGit: boolean
   showKnowledge: boolean
   showSidebar: boolean
@@ -152,6 +153,7 @@ type WorkspaceContextValue = {
   setShowUsage: (open: boolean) => void
   setShowActivity: (open: boolean) => void
   setShowBrowser: (open: boolean) => void
+  setShowFiles: (open: boolean) => void
   setShowGit: (open: boolean) => void
   setShowKnowledge: (open: boolean) => void
   setShowSidebar: (open: boolean) => void
@@ -214,16 +216,16 @@ const StreamStatusContext = createContext<Record<string, StreamStatus> | null>(n
 
 const emptyStream: StreamState = { status: 'idle', draft: '', error: null, turnId: null }
 
-export type RightPaneId = 'git' | 'browser' | 'activity' | 'knowledge'
+export type RightPaneId = 'files' | 'git' | 'browser' | 'activity' | 'knowledge'
 
 export type BotTab = 'chat' | 'settings'
 
 const SESSION_KEY = 'workbench.session'
 const PANE_ORDER_KEY = 'workbench.rightPaneOrder'
-const DEFAULT_PANE_ORDER: RightPaneId[] = ['git', 'browser', 'activity', 'knowledge']
+const DEFAULT_PANE_ORDER: RightPaneId[] = ['files', 'git', 'browser', 'activity', 'knowledge']
 
 function isPaneId(value: string): value is RightPaneId {
-  return value === 'git' || value === 'browser' || value === 'activity' || value === 'knowledge'
+  return value === 'files' || value === 'git' || value === 'browser' || value === 'activity' || value === 'knowledge'
 }
 
 function readPaneOrder(): RightPaneId[] {
@@ -453,6 +455,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
   const setShowBrowser = useCallback((open: boolean) => {
     setShowBrowserState(open)
     localStorage.setItem('workbench.showBrowser', open ? '1' : '0')
+  }, [])
+  const [showFiles, setShowFilesState] = useState(() => {
+    return localStorage.getItem('workbench.showFiles') === '1'
+  })
+  const setShowFiles = useCallback((open: boolean) => {
+    setShowFilesState(open)
+    localStorage.setItem('workbench.showFiles', open ? '1' : '0')
   }, [])
   const [showGit, setShowGitState] = useState(() => {
     return localStorage.getItem('workbench.showGit') === '1'
@@ -1167,6 +1176,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       showUsage,
       showActivity,
       showBrowser,
+      showFiles,
       showGit,
       showKnowledge,
       showSidebar,
@@ -1178,6 +1188,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       setShowUsage,
       setShowActivity,
       setShowBrowser,
+      setShowFiles,
       setShowGit,
       setShowKnowledge,
       setShowSidebar,
@@ -1227,6 +1238,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       showUsage,
       showActivity,
       showBrowser,
+      showFiles,
       showGit,
       showKnowledge,
       showSidebar,
@@ -1235,6 +1247,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       rightPaneOrder,
       setShowActivity,
       setShowBrowser,
+      setShowFiles,
       setShowGit,
       setShowKnowledge,
       setShowSidebar,

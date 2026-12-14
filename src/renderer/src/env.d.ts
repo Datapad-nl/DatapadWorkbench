@@ -7,3 +7,8 @@ declare module '*?url' {
   const src: string
   export default src
 }
+
+declare module '*.wasm?inline&url' {
+  const dataUrl: string
+  export default dataUrl
+}

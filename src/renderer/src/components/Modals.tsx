@@ -44,6 +44,7 @@ import { Icon } from './icons'
 import { ChannelSettings } from './ChannelSettings'
 import { McpSettings } from './McpSettings'
 import { ProviderSettings } from './ProviderSettings'
+import { LanguageSettings } from './LanguageSettings'
 import { ThemeEditor } from './ThemeEditor'
 import { Toggle } from './Toggle'
 
@@ -744,6 +745,12 @@ const SETTINGS_SECTIONS = [
       'Switch a built-in look, or edit every surface, typeface, and radius. Save as a theme file you can load later.',
     testId: 'settings-appearance'
   },
+  {
+    id: 'languages',
+    label: 'Languages',
+    group: 'Workbench',
+    description: 'Choose syntax highlighting for files opened from the Files panel.'
+  },
   { id: 'about', label: 'About', group: 'Workbench', description: 'Version, updates, and support.' }
 ] as const satisfies readonly { id: string; label: string; group: string; description: string; testId?: string }[]
 
@@ -1283,6 +1290,8 @@ export function SettingsModal(): React.JSX.Element | null {
             </div>
           </>
         )
+      case 'languages':
+        return <LanguageSettings />
       case 'about':
         return (
           <div className="divide-y divide-line">

@@ -1,3 +1,5 @@
+import type { GrammarCatalog } from '../shared/grammarCatalog'
+import type { FileEdit, FileEntry, FileScope } from '../shared/explorer'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { BackgroundTask, BackgroundTasksFeed } from '../shared/backgroundTasks'
 import type { BuiltinAgent, BuiltinAgentsFeed } from '../shared/builtinAgents'
@@ -64,6 +66,15 @@ async function unwrap<T>(answer: Promise<{ value: T } | { error: string }>): Pro
 
 import type { DesignRequest, DesignResult } from '../shared/design'
 const api = {
+  listGrammars: (): Promise<GrammarCatalog> => ipcRenderer.invoke('grammars:list'),
+  downloadGrammar: (version: string, id: string): Promise<string> =>
+    ipcRenderer.invoke('grammars:download', version, id),
+  readProjectImage: (scope: FileScope, path: string): Promise<string> =>
+    ipcRenderer.invoke('files:image', scope, path),
+  listFolder: (scope: FileScope, path: string): Promise<FileEntry[]> =>
+    ipcRenderer.invoke('files:list', scope, path),
+  editFile: (scope: FileScope, path: string, edit?: FileEdit): Promise<string> =>
+    ipcRenderer.invoke('files:edit', scope, path, edit),
   design: (request: DesignRequest): Promise<DesignResult> => ipcRenderer.invoke('design:request', request),
   getWorkspace: () => ipcRenderer.invoke('workspace:get'),
   createProject: (input: CreateProjectInput) => ipcRenderer.invoke('project:create', input),

@@ -279,10 +279,12 @@ async function runSlash(input: SlashRun): Promise<string | null> {
 }
 
 export function ChatPane({
+  editor,
   header,
   newMessageId
 }: {
   /** Takes the place of the title bar and the tabs, as in a bot's Chat tab. */
+  editor?: ReactNode
   header?: ReactNode
   /** The first new message, with a New line above it. */
   newMessageId?: string | null
@@ -426,6 +428,8 @@ export function ChatPane({
           />
         </>
       )}
+      {editor}
+      <div className={editor ? 'hidden' : 'contents'}>
       {!activeChat && header ? (
         // The bot's chat is still loading.
         <div className="flex-1" />
@@ -613,6 +617,7 @@ export function ChatPane({
           }}
         />
       )}
+      </div>
     </section>
   )
 }
@@ -855,6 +860,7 @@ function PrChip({ chatId, pr }: { chatId: string; pr: ChatPullRequest }): React.
 }
 
 const PANE_BUTTONS: { id: RightPaneId; icon: IconName; label: string; testId: string }[] = [
+  { id: 'files', icon: 'folder', label: 'Files', testId: 'open-files' },
   { id: 'git', icon: 'commit', label: 'Git', testId: 'open-git' },
   { id: 'browser', icon: 'globe', label: 'Browser', testId: 'open-browser' },
   { id: 'activity', icon: 'pulse', label: 'Activity', testId: 'open-activity' },
@@ -864,6 +870,7 @@ const PANE_BUTTONS: { id: RightPaneId; icon: IconName; label: string; testId: st
 /** The segmented group that opens and closes the right panes. */
 function PaneToggles(): React.JSX.Element {
   const {
+    showFiles, setShowFiles,
     showGit,
     showBrowser,
     showActivity,
@@ -874,6 +881,7 @@ function PaneToggles(): React.JSX.Element {
     setShowKnowledge
   } = useWorkspace()
   const state: Record<RightPaneId, [boolean, (open: boolean) => void]> = {
+    files: [showFiles, setShowFiles],
     git: [showGit, setShowGit],
     browser: [showBrowser, setShowBrowser],
     activity: [showActivity, setShowActivity],

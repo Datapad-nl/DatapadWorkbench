@@ -2,6 +2,7 @@ import type { ChatAgent } from '../../../shared/types'
 
 // Line icons on a 16px grid, drawn with currentColor so they follow the theme.
 const PATHS = {
+  file: 'M3.5 1.5h5.7l3.3 3.4v9.6h-9zM9 2v3.5h3',
   folder: 'M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z',
   branch:
     'M5 2.5v7M5 9.5a1.75 1.75 0 1 0 0 3.5 1.75 1.75 0 0 0 0-3.5zM11 3a1.75 1.75 0 1 0 0 3.5A1.75 1.75 0 0 0 11 3zM11 6.5c0 2.5-6 1.5-6 3',

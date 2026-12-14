@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { FilesPane, useFileEditor } from './components/FilesPane'
+import { useEffect, useMemo, useState } from 'react'
 import { BotsProvider, useBotChatRead, useBots } from './bots'
 import { ActivityApp } from './components/ActivityApp'
 import { BotHeader, BotPage } from './components/BotPage'
@@ -39,7 +40,7 @@ const COLLAPSE_BROWSER_WIDTH = 200
 const COLLAPSE_GIT_WIDTH = 200
 const COLLAPSE_KNOWLEDGE_WIDTH = 200
 
-type DragKind = 'activity' | 'browser' | 'git' | 'knowledge'
+type DragKind = 'files' | 'activity' | 'browser' | 'git' | 'knowledge'
 
 function readWidth(key: string, fallback: number, min: number, max: number): number {
   const raw = Number(localStorage.getItem(key))
@@ -51,6 +52,8 @@ function Shell(): React.JSX.Element {
   const {
     showActivity,
     showBrowser,
+    showFiles, setShowFiles, swapRightPanes,
+    activeProjectId, projects, chats,
     showGit,
     showKnowledge,
     rightPaneOrder,
@@ -59,6 +62,14 @@ function Shell(): React.JSX.Element {
     activeChatId,
     chatsById
   } = useWorkspace()
+  const project = projects.find(item => item.id === activeProjectId)
+  const chat = chats.find(item => item.id === activeChatId && item.projectId === activeProjectId)
+  const scope = useMemo(() => project?.path && !activeBotId
+    ? { projectId: project.id, chatId: chat?.id } : null,
+    [project?.id, project?.path, chat?.id, activeBotId])
+  const { editor, selected, onOpen } = useFileEditor(scope)
+  const [filesWidth, setFilesWidth] = useState(() => readWidth('workbench.filesWidth', 280, 220, 640))
+  useEffect(() => localStorage.setItem('workbench.filesWidth', String(filesWidth)), [filesWidth])
   const { bots } = useBots()
   const activeBot = activeBotId ? (bots.find((bot) => bot.id === activeBotId) ?? null) : null
   const chatTabBot = activeBot && botTab === 'chat' ? activeBot : null
@@ -103,7 +114,7 @@ function Shell(): React.JSX.Element {
           ? browserWidth
           : kind === 'git'
             ? gitWidth
-            : knowledgeWidth
+            : kind === 'files' ? filesWidth : knowledgeWidth
     const target = event.currentTarget
     target.setPointerCapture(event.pointerId)
     setDragging(kind)
@@ -114,6 +125,8 @@ function Shell(): React.JSX.Element {
         setActivityWidth(Math.min(MAX_ACTIVITY_WIDTH, Math.max(MIN_ACTIVITY_WIDTH, next)))
       } else if (kind === 'browser') {
         setBrowserWidth(Math.min(maxBrowserWidth(), Math.max(MIN_BROWSER_WIDTH, next)))
+      } else if (kind === 'files') {
+        setFilesWidth(Math.min(640, Math.max(220, next)))
       } else if (kind === 'git') {
         setGitWidth(Math.min(MAX_GIT_WIDTH, Math.max(MIN_GIT_WIDTH, next)))
       } else {
@@ -136,6 +149,35 @@ function Shell(): React.JSX.Element {
   }
 
   const panes: Record<RightPaneId, React.JSX.Element> = {
+    files: (
+      <aside
+        key="files"
+        className={`corner-marks-over relative [--marks-top:var(--spacing-titlebar)] overflow-hidden border-l border-line bg-sidebar ${
+          dragging === 'files' ? '' : 'transition-[width] duration-200 ease-out'
+        }`}
+        style={{
+          width: showFiles ? filesWidth : 0,
+          minWidth: showFiles ? 190 : 0,
+          flexShrink: showFiles ? 1 : 0,
+          borderLeftWidth: showFiles ? 1 : 0
+        }}
+        aria-hidden={!showFiles}
+      >
+        {showFiles && (
+          <FilesPane key={JSON.stringify(scope)} scope={scope} selected={selected} onOpen={onOpen}
+            title={chat?.worktreeBranch || project?.name} close={() => setShowFiles(false)}
+            swap={showGit || showActivity || showKnowledge || showBrowser ? swapRightPanes : undefined} />
+        )}
+        {showFiles && (
+          <div
+            className={`no-drag absolute top-0 left-0 z-10 h-full w-1.5 cursor-col-resize after:absolute after:inset-y-0 after:left-0 after:w-px hover:after:bg-accent-line ${
+              dragging === 'files' ? 'after:bg-accent-line' : ''
+            }`}
+            onPointerDown={(event) => startResize(event, 'files')}
+          />
+        )}
+      </aside>
+    ),
     git: (
       <aside
         key="git"
@@ -254,7 +296,7 @@ function Shell(): React.JSX.Element {
           {activeBot && botTab === 'settings' && <BotPage bot={activeBot} />}
           {/* Stays mounted under a bot's Settings, so drafts and scroll positions are kept. The Chat tab shows the bot's chat in it. */}
           <div className={activeBot && botTab === 'settings' ? 'hidden' : 'contents'}>
-            <ChatPane header={chatTabBot ? <BotHeader bot={chatTabBot} /> : undefined} newMessageId={newMessageId} />
+            <ChatPane editor={editor} header={chatTabBot ? <BotHeader bot={chatTabBot} /> : undefined} newMessageId={newMessageId} />
           </div>
           {rightPaneOrder.map((id) => panes[id])}
         </div>

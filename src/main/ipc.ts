@@ -1,5 +1,7 @@
+import { listFolder, editFile, readProjectImage } from './explorer'
 import { designRequest } from './design'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { grammarService } from './grammarCatalog'
+import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
 import { writeFile } from 'fs/promises'
 import { basename, join } from 'path'
 import type {
@@ -513,6 +515,14 @@ export function registerIpc(show: () => boolean): void {
       return searchProjectFiles(input.projectId, String(input.query ?? ''), input.chatId)
     }
   )
+
+  const catalog = grammarService((url, options) => net.fetch(url, options))
+  ipcMain.handle('grammars:list', () => catalog.list())
+  ipcMain.handle('grammars:download', (_, version, id) => catalog.download(version, id))
+
+  ipcMain.handle('files:image', (_, scope, path) => readProjectImage(scope, path))
+  ipcMain.handle('files:list', (_, scope, path) => listFolder(scope, path))
+  ipcMain.handle('files:edit', (_, scope, path, edit) => editFile(scope, path, edit))
 
   ipcMain.handle('project:pickFolder', async () => {
     const window = BrowserWindow.getFocusedWindow()
