@@ -11,7 +11,9 @@ const stub = vi.hoisted(() => ({
   orientation: vi.fn(),
   sync: vi.fn(),
   files: vi.fn(),
-  ask: vi.fn()
+  ask: vi.fn(),
+  bots: [] as Array<{ id: string; notetaker?: boolean }>,
+  vault: ''
 }))
 
 vi.mock('electron', () => ({
@@ -25,6 +27,7 @@ vi.mock('./codegraph', () => ({
 }))
 vi.mock('./store', () => ({ listProjects: async () => stub.projects }))
 vi.mock('./askOnce', () => ({ askOnce: stub.ask }))
+vi.mock('./bots', () => ({ listBots: async () => stub.bots, notetakerVaultPath: () => stub.vault }))
 
 let root = ''
 let project: Project
@@ -92,6 +95,8 @@ beforeEach(async () => {
   stub.sync.mockReset().mockResolvedValue(undefined)
   stub.files.mockReset().mockResolvedValue(null)
   stub.ask.mockReset().mockResolvedValue(null)
+  stub.bots = []
+  stub.vault = `${root}-vault`
 })
 
 afterEach(async () => {
@@ -102,6 +107,7 @@ afterEach(async () => {
     await knowledge.knowledgeJobsSettled()
   }
   await rm(root, { recursive: true, force: true })
+  await rm(stub.vault, { recursive: true, force: true })
 })
 
 describe('outside edits', () => {
@@ -230,6 +236,23 @@ describe('the layout', () => {
     ])
     expect(existsSync(join(root, 'knowledge', 'generated', 'src'))).toBe(false)
     expect(await generated('Architecture.md')).toContain('## Areas\n\n- `src/`\n')
+  })
+
+  it("leaves the Notetaker's Meetings/ alone and out of the graph", async () => {
+    const meetings = join(root, 'knowledge', 'Meetings')
+    await mkdir(join(meetings, 'Transcripts'), { recursive: true })
+    const note = '# Budget review\n\nTranscript: [[Meetings/Transcripts/2026-12-15 Budget review]]\n'
+    await writeFile(join(meetings, '2026-12-15 Budget review.md'), note)
+    await writeFile(join(meetings, 'Transcripts', '2026-12-15 Budget review.md'), '**Ann**: hello\n')
+    await writeFile(join(meetings, 'Transcripts', '.gitignore'), '*\n!.gitignore\n')
+    const knowledge = await load()
+    const snapshot = await knowledge.maintainVault(project)
+    await knowledge.maintainVault(project)
+
+    expect(snapshot.nodes.some((node) => node.path.startsWith('Meetings/'))).toBe(false)
+    expect(await readFile(join(meetings, '2026-12-15 Budget review.md'), 'utf8')).toBe(note)
+    expect(await readFile(join(meetings, 'Transcripts', '2026-12-15 Budget review.md'), 'utf8')).toBe('**Ann**: hello\n')
+    expect(await readFile(join(meetings, 'Transcripts', '.gitignore'), 'utf8')).toBe('*\n!.gitignore\n')
   })
 
   it('has each module described with the modules it imports from, leaving out the tests', async () => {
@@ -554,5 +577,84 @@ describe('quitting', () => {
     await writeFile(join(root, 'LICENSE'), 'MIT\n')
     await settle()
     expect(stub.orientation).toHaveBeenCalledTimes(1)
+  }, 15_000)
+})
+
+describe("the Notetaker's vault", () => {
+  const HOME = '# Meetings\n'
+  const NOTE = '# Budget review\n\nTranscript: [[Transcripts/2026-12-15 Budget review]]\n'
+
+  async function notetakerVault(): Promise<void> {
+    stub.bots = [{ id: 'nt', notetaker: true }, { id: 'other' }]
+    await mkdir(join(stub.vault, 'Meetings'), { recursive: true })
+    await mkdir(join(stub.vault, 'Transcripts'), { recursive: true })
+    await writeFile(join(stub.vault, 'Home.md'), HOME)
+    await writeFile(join(stub.vault, 'Meetings', '2026-12-15 Budget review.md'), NOTE)
+    await writeFile(join(stub.vault, 'Transcripts', '2026-12-15 Budget review.md'), '# Budget review\n\n[00:01] **Ann**: hello\n')
+  }
+
+  it('shows its meeting notes and transcripts, linked, by the bot id', async () => {
+    await notetakerVault()
+    const knowledge = await load()
+    const snapshot = await knowledge.getKnowledgeSnapshot('nt')
+
+    expect(snapshot).toMatchObject({ projectId: 'nt', path: stub.vault, available: true })
+    expect(snapshot.nodes.map((node) => node.path).sort()).toEqual([
+      'Home.md',
+      'Meetings/2026-12-15 Budget review.md',
+      'Transcripts/2026-12-15 Budget review.md'
+    ])
+    expect(snapshot.edges).toEqual([
+      { from: 'Meetings/2026-12-15 Budget review.md', to: 'Transcripts/2026-12-15 Budget review.md' }
+    ])
+    expect(await knowledge.getKnowledgeNote('nt', 'Meetings/2026-12-15 Budget review.md')).toMatchObject({ body: NOTE })
+    expect(await knowledge.getKnowledgeNote('nt', '../outside.md')).toBeNull()
+  })
+
+  it('is never generated: a rebuild or opening the pane only reads it again', async () => {
+    await notetakerVault()
+    const knowledge = await load()
+    const rebuilt = await knowledge.rebuildKnowledge('nt')
+    await knowledge.setKnowledgeActiveProject('nt')
+
+    expect(rebuilt.nodes).toHaveLength(3)
+    expect(snapshotsSent().at(-1)).toMatchObject({ projectId: 'nt', available: true })
+    expect(stub.orientation).not.toHaveBeenCalled()
+    expect(stub.ask).not.toHaveBeenCalled()
+    expect(existsSync(join(stub.vault, 'generated'))).toBe(false)
+    expect(existsSync(join(stub.vault, '.obsidian'))).toBe(false)
+    expect(await readFile(join(stub.vault, 'Home.md'), 'utf8')).toBe(HOME)
+  })
+
+  it('is no vault for a bot that is not the Notetaker', async () => {
+    await notetakerVault()
+    const knowledge = await load()
+
+    expect(await knowledge.getKnowledgeSnapshot('other')).toMatchObject({ available: false, error: 'Project not found' })
+    expect(await knowledge.getKnowledgeNote('other', 'Home.md')).toBeNull()
+  })
+
+  it('reaches the pane again when a note is written, and not for each line a transcript grows by', async () => {
+    await notetakerVault()
+    const knowledge = await load()
+    await knowledge.setKnowledgeActiveProject('nt')
+    await settle()
+    stub.send.mockReset()
+
+    await writeFile(join(stub.vault, 'Transcripts', '2026-12-15 Budget review.md'), '# Budget review\n\n[00:02] **Bo**: hi\n', {
+      flag: 'a'
+    })
+    await settle()
+    expect(snapshotsSent()).toEqual([])
+
+    await writeFile(join(stub.vault, 'Meetings', '2026-12-16 Standup.md'), '# Standup\n')
+    await vi.waitFor(
+      () =>
+        expect(snapshotsSent().some((snapshot) => snapshot.nodes.some((node) => node.path === 'Meetings/2026-12-16 Standup.md'))).toBe(
+          true
+        ),
+      { timeout: 5_000, interval: 50 }
+    )
+    knowledge.stopKnowledgeWatchers()
   }, 15_000)
 })

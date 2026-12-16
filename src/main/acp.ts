@@ -9,7 +9,16 @@ import { type AgentProcess, startClaudeAdapter } from './claudeCli'
 import { startCodexAdapter } from './codexCli'
 import { getGrokCliInfo, grokBinary } from './grokCli'
 import { relPath, snapshotBeforeTool, toolPaths } from './checkpoints'
-import { LESSONS_FILE, PROBLEMS_FILE, botDocumentsFolder, botMemoryFolder, botsDir, sharedMemoryFolder } from './bots'
+import { botRun } from './botRuns'
+import {
+  LESSONS_FILE,
+  PROBLEMS_FILE,
+  botDocumentsFolder,
+  botMemoryFolder,
+  botsDir,
+  notetakerVaultPath,
+  sharedMemoryFolder
+} from './bots'
 import {
   askPermission,
   cancelAllPermissions,
@@ -207,7 +216,15 @@ function noteToolCallName(update: SessionUpdate['update'] | undefined): void {
 }
 
 /** A bot's own tools for its unattended runs, which it runs without asking. */
-const BOT_RUN_TOOL_NAMES = new Set(['mcp__workbench__notify', 'mcp__workbench__follow_up'])
+const BOT_RUN_TOOL_NAMES = new Set([
+  'mcp__workbench__notify',
+  'mcp__workbench__follow_up',
+  'mcp__workbench__meeting_chat',
+  'mcp__workbench__meeting_picture',
+  'mcp__workbench__meeting_share',
+  'mcp__workbench__meeting_stop_share',
+  'mcp__workbench__meeting_leave'
+])
 /** Tool kinds a bot may use in its memory folder without asking. */
 const MEMORY_KINDS = new Set(['read', 'edit', 'write', 'delete', 'move'])
 
@@ -261,7 +278,7 @@ function onlyLessonFiles(tool: PermissionParams['toolCall']): boolean {
  * Whether a bot chat may run this tool without asking: the tool is on the bot's list, it is one of the
  * bot's own run tools, it reads or writes only the bot's memory folder, it reads or searches its documents or
  * writes only their outlines, or it only reads the shared memory. The chief of staff may also read and write
- * the LESSONS.md and PROBLEMS.md of every bot.
+ * the LESSONS.md and PROBLEMS.md of every bot, and the notetaker its vault, and the folder its run was given.
  */
 async function botAllowsTool(sessionId: string, params: PermissionParams): Promise<boolean> {
   const tool = params.toolCall
@@ -277,6 +294,15 @@ async function botAllowsTool(sessionId: string, params: PermissionParams): Promi
   if (MEMORY_KINDS.has(kind) && onlyInside(botMemoryFolder(bot.id), tool)) return true
   // The chief learns the lessons of what went wrong for every bot.
   if (bot.chief && (kind === 'read' || kind === 'edit' || kind === 'write') && onlyLessonFiles(tool)) return true
+  // The notetaker reads its transcripts and writes its meeting notes in its vault.
+  if (bot.notetaker && (kind === 'read' || kind === 'edit' || kind === 'write') && onlyInside(notetakerVaultPath(bot.id), tool)) {
+    return true
+  }
+  // A meeting of a project: its run may use exactly that project's Meetings/ folder, the notes run to write in it.
+  const folder = bot.notetaker ? botRun(chatIdForSession(sessionId) ?? '')?.folder : undefined
+  if (folder && (kind === 'read' || (folder.write && (kind === 'edit' || kind === 'write'))) && onlyInside(folder.path, tool)) {
+    return true
+  }
   // Claude Code's Grep and Glob and Grok's grep arrive as `search`, with the folder in the input's `path`.
   // A search of the documents folder itself looks through every document.
   const documents = botDocumentsFolder(bot.id)

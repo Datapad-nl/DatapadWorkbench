@@ -23,6 +23,9 @@ vi.mock('./bots', () => {
     if (botId === 'accountant') {
       return { id: 'accountant', name: 'Accountant', agent: 'grok', model: '', folder: '/bots/accountant', chatId: null, unread: 0, chief }
     }
+    if (botId === 'notetaker') {
+      return { id: 'notetaker', name: 'Notetaker', agent: 'claude', model: '', folder: '/bots/notetaker', chatId: null, unread: 0, notetaker: true }
+    }
     if (botId !== 'scout') throw new Error('Bot not found')
     return { id: 'scout', name: 'Scout', agent: 'claude', model: '', folder: '/bots/scout', ...stub.scout, chief }
   }
@@ -96,9 +99,12 @@ import {
   listProjectChats,
   listUserProjects,
   markBotRead,
+  meetingChatFromBot,
+  meetingNotesChat,
   newBotChat,
   notifyFromBot,
   nudgeWorker,
+  offersMeetingChat,
   readProjectChat,
   registerChatTools,
   scheduleBotTask,
@@ -107,10 +113,15 @@ import {
   setHeartbeatCron,
   startProjectChat,
   startScheduler,
-  waitForDelegate
+  waitForDelegate,
+  meetingPictureFromBot,
+  meetingShareFromBot,
+  meetingStopShareFromBot,
+  meetingLeaveFromBot
 } from './chatTools'
 import type { BuiltinAgent } from '../shared/builtinAgents'
 import { createChat } from './store'
+import { startLiveInstructions } from './meetingInstructions'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -890,12 +901,19 @@ describe("the bot's chat", () => {
   /** A fresh module, so its scheduler starts on fake timers. */
   async function freshTools(
     send: (chatId: string, content: string) => Promise<{ chat: Chat; done: Promise<Chat | null> }>
-  ): Promise<{ tools: typeof import('./chatTools'); events: ChatEvent[]; notified: string[]; closed: string[] }> {
+  ): Promise<{
+    tools: typeof import('./chatTools')
+    events: ChatEvent[]
+    notified: string[]
+    closed: string[]
+    released: string[]
+  }> {
     vi.resetModules()
     const tools = await import('./chatTools')
     const events: ChatEvent[] = []
     const notified: string[] = []
     const closed: string[] = []
+    const released: string[] = []
     tools.registerChatTools({
       send,
       emit: (event) => events.push(event),
@@ -903,9 +921,12 @@ describe("the bot's chat", () => {
       notifyBot: (_bot, _chatId, text) => notified.push(text),
       closeSession: async (sessionId) => {
         closed.push(sessionId)
+      },
+      closeSessionIfIdle: async (sessionId) => {
+        released.push(sessionId)
       }
     })
-    return { tools, events, notified, closed }
+    return { tools, events, notified, closed, released }
   }
 
   it("keeps a scheduled run quiet, in a fresh session, and tells the user only when it failed", async () => {
@@ -956,6 +977,85 @@ describe("the bot's chat", () => {
     expect(stub.chats.get('broken')!.unattended).toBeNull()
     expect(stub.problems).toEqual([['scout', 'The scheduled run failed: disk full']])
     stub.problems = []
+  })
+
+  it('runs a one-off task in a new chat of the bot, unattended, and tells the user only when it failed', async () => {
+    botChats()
+    const seen: Array<[string, unknown]> = []
+    let fail = false
+    const { tools, notified } = await freshTools(async (chatId) => {
+      const chat = stub.chats.get(chatId)!
+      seen.push([chat.title, chat.unattended?.kind])
+      if (fail) return { chat, done: Promise.reject(new Error('signed out')) }
+      return { chat, done: Promise.resolve(structuredClone(chat)) }
+    })
+
+    await tools.runBotTask('scout', 'Notes: Sync', 'write the note')
+    expect(seen).toEqual([['Notes: Sync', 'schedule']])
+    const done = [...stub.chats.values()].find((chat) => chat.title === 'Notes: Sync')!
+    expect(done).toMatchObject({ botId: 'scout', unattended: null, messages: [] })
+    expect(notified).toEqual([])
+
+    fail = true
+    await expect(tools.runBotTask('scout', 'Notes: Review', 'write the note')).rejects.toThrow('signed out')
+    const failed = [...stub.chats.values()].find((chat) => chat.title === 'Notes: Review')!
+    expect(failed.messages.at(-1)?.content).toBe('The run failed: signed out')
+    expect(failed.unattended).toBeNull()
+    expect(notified).toEqual(['The run failed: signed out'])
+    expect(stub.chats.get(stub.scout.chatId!)!.messages.map((message) => message.content)).toEqual(['The run failed: signed out'])
+    expect(stub.problems).toEqual([['scout', 'The run failed: signed out']])
+    stub.problems = []
+  })
+
+  it('goes on in the chat of an earlier run when resumed, keeping its session, with the folder grant and failure handling', async () => {
+    botChats()
+    const folder = { path: '/work/atlas/knowledge/Meetings/Transcripts', write: false }
+    const seen: Array<[string, unknown, unknown, boolean]> = []
+    let fail = false
+    const { tools, notified, released } = await freshTools(async (chatId) => {
+      const chat = stub.chats.get(chatId)!
+      chat.grokSessionId = `session-${chatId}`
+      seen.push([chatId, chat.unattended?.kind, runs.botRun(chatId)?.folder, await tools.offersMeetingChat(chat)])
+      if (fail) return { chat, done: Promise.reject(new Error('signed out')) }
+      return { chat, done: Promise.resolve(structuredClone(chat)) }
+    })
+    const runs = await import('./botRuns')
+    const { startLiveInstructions: startLive } = await import('./meetingInstructions')
+    const live = startLive({ userNames: ['Peter Sinke'], botName: 'Notetaker', say: async () => {}, run: async () => {} })
+    try {
+      const first = await tools.runBotTask('notetaker', 'In Sync', 'first', { folder, resume: null })
+      const second = await tools.runBotTask('notetaker', 'In Sync', 'second', { folder, resume: first })
+      expect(second).toBe(first)
+      expect(vi.mocked(createChat)).toHaveBeenCalledTimes(1)
+      // Each run is unattended, has the folder and is offered meeting_chat; the session stays for the next run.
+      expect(seen).toEqual([
+        [first, 'schedule', folder, true],
+        [first, 'schedule', folder, true]
+      ])
+      expect(stub.chats.get(first)!.unattended).toBeNull()
+      expect(released).toEqual([])
+
+      fail = true
+      await expect(tools.runBotTask('notetaker', 'In Sync', 'third', { folder, resume: first })).rejects.toThrow('signed out')
+      expect(vi.mocked(createChat)).toHaveBeenCalledTimes(2) // the bot's own chat, to tell the user
+      expect(seen.at(-1)).toEqual([first, 'schedule', folder, true])
+      expect(stub.chats.get(first)!.messages.at(-1)?.content).toBe('The run failed: signed out')
+      expect(stub.chats.get(first)!.unattended).toBeNull()
+      expect(notified).toEqual(['The run failed: signed out'])
+      expect(stub.problems).toEqual([['notetaker', 'The run failed: signed out']])
+      // A failed run's session is let go.
+      await vi.waitFor(() => expect(released).toEqual([`session-${first}`]))
+      expect(runs.botRun(first)).toBeUndefined()
+
+      // A chat that is gone, or another bot's, is not gone on in: a new one is made.
+      fail = false
+      const fresh = await tools.runBotTask('notetaker', 'In Other', 'fourth', { resume: 'gone' })
+      expect(fresh).not.toBe(first)
+      expect(stub.chats.get(fresh)).toMatchObject({ botId: 'notetaker', title: 'In Other' })
+    } finally {
+      await live.stop()
+      stub.problems = []
+    }
   })
 
   it('posts what a bot notifies in its own chat, and refuses notify outside its own chats', async () => {
@@ -1234,5 +1334,162 @@ describe("the bot's chat", () => {
 
       await expect(setHeartbeat('accountant', true)).rejects.toThrow('Only the chief of staff has a heartbeat.')
     })
+  })
+})
+
+describe('meeting_chat', () => {
+  const own = (id: string, botId: string, extra: Partial<Chat> = {}) =>
+    stub.chats.set(id, { id, projectId: '', botId, title: id, messages: [], ...extra } as unknown as Chat)
+
+  afterEach(() => {
+    for (const chatId of ['notetaker-own', 'notetaker-asked', 'scout-own']) stub.chats.delete(chatId)
+  })
+
+  it("posts in the meeting chat from the Notetaker's own chats while it acts on instructions in a meeting", async () => {
+    own('notetaker-own', 'notetaker')
+    own('scout-own', 'scout')
+    own('notetaker-asked', 'notetaker', { replyTo: 'scout-own' })
+    await expect(meetingChatFromBot({ from: 'notetaker-own', text: 'Done.' })).rejects.toThrow('No meeting is running')
+    expect(await offersMeetingChat(stub.chats.get('notetaker-own')!)).toBe(false)
+
+    const said: string[] = []
+    const live = startLiveInstructions({
+      userNames: ['Peter Sinke'],
+      botName: 'Notetaker',
+      say: async (text) => {
+        said.push(text)
+      },
+      run: async () => {}
+    })
+    try {
+      expect(await offersMeetingChat(stub.chats.get('notetaker-own')!)).toBe(true)
+      expect(await offersMeetingChat(stub.chats.get('notetaker-asked')!)).toBe(false)
+      expect(await offersMeetingChat(stub.chats.get('scout-own')!)).toBe(false)
+      expect(await meetingChatFromBot({ from: 'notetaker-own', text: ' The list\nis in your vault. ' })).toEqual({ sent: true })
+      expect(said).toEqual(['The list is in your vault.'])
+      await expect(meetingChatFromBot({ from: 'scout-own', text: 'Hi all' })).rejects.toThrow("for the Notetaker's own chats")
+      await expect(meetingChatFromBot({ from: 'notetaker-asked', text: 'Hi all' })).rejects.toThrow("for the Notetaker's own chats")
+      await expect(meetingChatFromBot({ from: 'notetaker-own', text: 'x'.repeat(1001) })).rejects.toThrow('at most 1000')
+      expect(said).toHaveLength(1)
+    } finally {
+      await live.stop()
+    }
+    await expect(meetingChatFromBot({ from: 'notetaker-own', text: 'Done.' })).rejects.toThrow('No meeting is running')
+  })
+
+  it("changes the picture and shares a file from the Notetaker's own chats, only in such a meeting", async () => {
+    own('notetaker-own', 'notetaker')
+    own('scout-own', 'scout')
+    own('notetaker-asked', 'notetaker', { replyTo: 'scout-own' })
+    await expect(meetingShareFromBot({ from: 'notetaker-own', path: '/v/plan.pdf' })).rejects.toThrow('No meeting is running')
+    await expect(meetingPictureFromBot({ from: 'notetaker-own', path: '/v/logo.png' })).rejects.toThrow('No meeting is running')
+    await expect(meetingStopShareFromBot({ from: 'notetaker-own' })).rejects.toThrow('No meeting is running')
+
+    const log: string[] = []
+    const live = startLiveInstructions({
+      userNames: ['Peter Sinke'],
+      botName: 'Notetaker',
+      say: async () => {},
+      screen: {
+        setPicture: async (path) => void log.push(`picture ${path}`),
+        share: async (path, page) => void log.push(`share ${path} ${page}`),
+        stopShare: async () => void log.push('stop')
+      },
+      run: async () => {}
+    })
+    try {
+      expect(await meetingPictureFromBot({ from: 'notetaker-own', path: ' /v/logo.png ' })).toEqual({ picture: '/v/logo.png' })
+      expect(await meetingPictureFromBot({ from: 'notetaker-own' })).toEqual({ picture: 'settings' })
+      expect(await meetingPictureFromBot({ from: 'notetaker-own', path: '' })).toEqual({ picture: 'settings' })
+      expect(await meetingShareFromBot({ from: 'notetaker-own', path: '/v/plan.pdf', page: 4 })).toEqual({ sharing: '/v/plan.pdf' })
+      expect(await meetingShareFromBot({ from: 'notetaker-own', path: '/v/notes.md' })).toEqual({ sharing: '/v/notes.md' })
+      expect(await meetingStopShareFromBot({ from: 'notetaker-own' })).toEqual({ sharing: false })
+      expect(log).toEqual(['picture /v/logo.png', 'picture null', 'picture null', 'share /v/plan.pdf 4', 'share /v/notes.md undefined', 'stop'])
+      await expect(meetingShareFromBot({ from: 'notetaker-own' })).rejects.toThrow('Pass the full path of the file to share.')
+      for (const page of [0, 1.5, '2', -1]) {
+        await expect(meetingShareFromBot({ from: 'notetaker-own', path: '/v/plan.pdf', page })).rejects.toThrow('page is a whole number')
+      }
+      for (const from of ['scout-own', 'notetaker-asked']) {
+        await expect(meetingPictureFromBot({ from, path: '/v/logo.png' })).rejects.toThrow("meeting_picture is for the Notetaker's own chats")
+        await expect(meetingShareFromBot({ from, path: '/v/plan.pdf' })).rejects.toThrow("meeting_share is for the Notetaker's own chats")
+        await expect(meetingStopShareFromBot({ from })).rejects.toThrow("meeting_stop_share is for the Notetaker's own chats")
+      }
+      expect(log).toHaveLength(6)
+    } finally {
+      await live.stop()
+    }
+    await expect(meetingShareFromBot({ from: 'notetaker-own', path: '/v/plan.pdf' })).rejects.toThrow('No meeting is running')
+  })
+
+  it("leaves the meeting from the Notetaker's own chats, at once, only in such a meeting", async () => {
+    own('notetaker-own', 'notetaker')
+    own('scout-own', 'scout')
+    own('notetaker-asked', 'notetaker', { replyTo: 'scout-own' })
+    await expect(meetingLeaveFromBot({ from: 'notetaker-own' })).rejects.toThrow('No meeting is running')
+
+    let left = 0
+    const live = startLiveInstructions({
+      userNames: ['Peter Sinke'],
+      botName: 'Notetaker',
+      say: async () => {},
+      leave: () => void left++,
+      run: async () => {}
+    })
+    try {
+      for (const from of ['scout-own', 'notetaker-asked']) {
+        await expect(meetingLeaveFromBot({ from })).rejects.toThrow("meeting_leave is for the Notetaker's own chats")
+      }
+      expect(left).toBe(0)
+      expect(await meetingLeaveFromBot({ from: 'notetaker-own' })).toEqual({ leaving: true })
+      expect(left).toBe(1)
+    } finally {
+      await live.stop()
+    }
+    await expect(meetingLeaveFromBot({ from: 'notetaker-own' })).rejects.toThrow('No meeting is running')
+  })
+})
+
+describe("a project's meeting chat", () => {
+  it('is made once, with the summary and the note, and follow-ups carry it over', async () => {
+    vi.mocked(createChat).mockReset()
+    vi.mocked(createChat).mockImplementation(async (projectId, input) => {
+      const chat = { id: `meeting-${stub.chats.size}`, projectId, messages: [], ...input } as unknown as Chat
+      stub.chats.set(chat.id, chat)
+      return structuredClone(chat)
+    })
+    const input = {
+      project: { id: 'proj-atlas', path: '/work/atlas' },
+      meeting: { id: 'microsoft:7', title: 'Budget review', start: '2026-12-15T09:00:00.000Z' },
+      note: '/work/atlas/knowledge/Meetings/2026-12-15 Budget review.md',
+      summary: 'Budget agreed.\n- [ ] Ann: send the sheet'
+    }
+    const chat = await meetingNotesChat(input)
+    expect(vi.mocked(createChat).mock.calls).toHaveLength(1)
+    expect(vi.mocked(createChat).mock.lastCall?.[0]).toBe('proj-atlas')
+    expect(chat).toMatchObject({
+      title: 'Budget review',
+      carryOver: true,
+      meeting: { id: 'microsoft:7', start: '2026-12-15T09:00:00.000Z', note: input.note }
+    })
+    expect(chat.messages).toHaveLength(1)
+    expect(chat.messages[0].role).toBe('assistant')
+    expect(chat.messages[0].content).toBe(
+      'Budget agreed.\n- [ ] Ann: send the sheet\n\nMeeting note: [knowledge/Meetings/2026-12-15 Budget review.md](<knowledge/Meetings/2026-12-15 Budget review.md>)'
+    )
+
+    // The notes run again (a restart): the same chat, no second one.
+    const again = await meetingNotesChat({ ...input, summary: 'Something else' })
+    expect(again.id).toBe(chat.id)
+    expect(vi.mocked(createChat).mock.calls).toHaveLength(1)
+    expect(again.messages).toHaveLength(1)
+
+    // The meeting moved to later the same day: a new occurrence, with its own chat.
+    const moved = await meetingNotesChat({ ...input, meeting: { ...input.meeting, start: '2026-12-15T13:00:00.000Z' } })
+    expect(moved.id).not.toBe(chat.id)
+    expect(vi.mocked(createChat).mock.calls).toHaveLength(2)
+    expect(moved.meeting).toMatchObject({ id: 'microsoft:7', start: '2026-12-15T13:00:00.000Z' })
+    stub.chats.delete(chat.id)
+    stub.chats.delete(moved.id)
+    vi.mocked(createChat).mockReset()
   })
 })

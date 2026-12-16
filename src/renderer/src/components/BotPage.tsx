@@ -62,7 +62,7 @@ const field =
 
 /** The title bar of a bot's window, with its Chat and Settings tabs. */
 export function BotHeader({ bot }: { bot: Bot }): React.JSX.Element {
-  const { showSidebar, setShowSidebar, openBot, botTab } = useWorkspace()
+  const { showSidebar, setShowSidebar, openBot, botTab, showKnowledge, setShowKnowledge } = useWorkspace()
   return (
     <header className="drag flex h-titlebar shrink-0 items-center gap-2 border-b border-line bg-canvas px-3">
       {!showSidebar && (
@@ -98,6 +98,16 @@ export function BotHeader({ bot }: { bot: Bot }): React.JSX.Element {
         ))}
       </div>
       <div className="flex-1" />
+      {/* The Notetaker's meeting notes, in the knowledge pane a project's chat opens the same way. */}
+      {bot.notetaker && (
+        <IconButton
+          icon="book"
+          label={`${showKnowledge ? 'Hide' : 'Show'} Knowledge`}
+          testId="open-knowledge"
+          active={showKnowledge}
+          onClick={() => setShowKnowledge(!showKnowledge)}
+        />
+      )}
       <IconButton icon="close" label="Close bot" onClick={() => openBot(null)} />
     </header>
   )
@@ -581,7 +591,9 @@ export function BotPage({ bot }: { bot: Bot }): React.JSX.Element {
                 onClick={() => {
                   if (
                     !confirm(
-                      `Delete ${bot.name}?\n\nIts chats and schedules are deleted, and its folder, with its skills and avatar, goes to the Trash.`
+                      bot.notetaker
+                        ? `Delete ${bot.name}?\n\nIts chats and schedules are deleted, and its folder goes to the Trash with its vault: every meeting note and transcript. While the notetaker is on, the next start of the app makes a new Notetaker with an empty vault.`
+                        : `Delete ${bot.name}?\n\nIts chats and schedules are deleted, and its folder, with its skills and avatar, goes to the Trash.`
                     )
                   )
                     return

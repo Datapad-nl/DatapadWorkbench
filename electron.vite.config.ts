@@ -22,18 +22,29 @@ export default defineConfig({
       }
     }
   },
-  // The voice helper, a page with no window for Telegram's voice notes, has its own preload and page.
+  // The voice helper, a page with no window for Telegram's voice notes, has its own preload and page; so has
+  // the meeting recorder, which records the notetaker's meeting view. The meeting view's picture camera is a
+  // preload alone.
   preload: {
     build: {
       rollupOptions: {
-        input: { index: resolve('src/preload/index.ts'), voiceHelper: resolve('src/preload/voiceHelper.ts') }
+        input: {
+          index: resolve('src/preload/index.ts'),
+          voiceHelper: resolve('src/preload/voiceHelper.ts'),
+          meetingRecorder: resolve('src/preload/meetingRecorder.ts'),
+          meetingPicture: resolve('src/preload/meetingPicture.ts')
+        }
       }
     }
   },
   renderer: {
     build: {
       rollupOptions: {
-        input: { index: resolve('src/renderer/index.html'), voiceHelper: resolve('src/renderer/voiceHelper.html') }
+        input: {
+          index: resolve('src/renderer/index.html'),
+          voiceHelper: resolve('src/renderer/voiceHelper.html'),
+          meetingRecorder: resolve('src/renderer/meetingRecorder.html')
+        }
       }
     },
     define: {

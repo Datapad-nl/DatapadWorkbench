@@ -21,9 +21,17 @@ import {
   cancelProjectSchedule,
   delegateTask,
   handoffChat,
+  joinMeetingFromChat,
   listProjectChats,
   listUserProjects,
+  meetingChatFromBot,
+  meetingLeaveFromBot,
+  meetingPictureFromBot,
+  meetingShareFromBot,
+  meetingStopShareFromBot,
   notifyFromBot,
+  offersJoinMeeting,
+  offersMeetingChat,
   nudgeWorker,
   readProjectChat,
   scheduleTask,
@@ -35,7 +43,14 @@ import { linkPr, prStatus, unlinkCallerPr } from './pullRequests'
 import { cancelSecret, requestSecret, waitForSecret } from './secretTools'
 import { designPdf, validateDesign } from './design'
 import { getChat, saveAttachment } from './store'
-import { BOT_RUN_TOOLS, BROWSER_TOOLS, PROJECT_CHAT_TOOLS, WORKBENCH_TOOLS, type McpTool } from './workbenchMcpTools'
+import {
+  BOT_RUN_TOOLS,
+  BROWSER_TOOLS,
+  MEETING_TOOLS,
+  PROJECT_CHAT_TOOLS,
+  WORKBENCH_TOOLS,
+  type McpTool
+} from './workbenchMcpTools'
 
 /**
  * The Workbench's own MCP servers, served over streamable HTTP from the main process. The agents connect to
@@ -121,6 +136,7 @@ async function workbenchTool(name: string, args: Args, from: string, signal: Abo
   if (name === 'handoff') return handoffChat({ ...args, from })
   if (name === 'schedule_task') return scheduleTask({ ...args, from })
   if (name === 'cancel_schedule') return cancelProjectSchedule({ ...args, from })
+  if (name === 'join_meeting') return joinMeetingFromChat({ ...args, from })
   if (name === 'link_pr') return linkPr({ ...args, from })
   if (name === 'pr_status') return prStatus({ ...args, from })
   if (name === 'unlink_pr') return unlinkCallerPr({ from })
@@ -133,15 +149,28 @@ async function workbenchTool(name: string, args: Args, from: string, signal: Abo
   }
   if (name === 'notify') return notifyFromBot({ ...args, from })
   if (name === 'follow_up') return setFollowUp({ ...args, from })
+  if (name === 'meeting_chat') return meetingChatFromBot({ ...args, from })
+  if (name === 'meeting_picture') return meetingPictureFromBot({ ...args, from })
+  if (name === 'meeting_share') return meetingShareFromBot({ ...args, from })
+  if (name === 'meeting_stop_share') return meetingStopShareFromBot({ ...args, from })
+  if (name === 'meeting_leave') return meetingLeaveFromBot({ ...args, from })
   throw new Error(`Unknown tool: ${name}`)
 }
 
-/** The workbench tools of a chat: a bot's own chat also has the tools of its unattended runs. */
+/**
+ * The workbench tools of a chat: a bot's own chat also has the tools of its unattended runs, and the Notetaker's
+ * the meeting chat while it acts on instructions in a meeting. The Notetaker's chats are not offered join_meeting.
+ */
 async function workbenchTools(chatId: string): Promise<McpTool[]> {
   const chat = await getChat(chatId).catch(() => null)
+  const common =
+    chat && !(await offersJoinMeeting(chat)) ? WORKBENCH_TOOLS.filter((tool) => tool.name !== 'join_meeting') : WORKBENCH_TOOLS
   // A bot's own chat asks other bots. A run another chat asked answers there and asks no bots on, so asking cannot loop.
-  if (chat?.botId && !chat.projectId && !chat.replyTo) return [...WORKBENCH_TOOLS, ...PROJECT_CHAT_TOOLS, ...BOT_RUN_TOOLS]
-  return chat?.botId ? WORKBENCH_TOOLS : [...WORKBENCH_TOOLS, ...PROJECT_CHAT_TOOLS]
+  if (chat?.botId && !chat.projectId && !chat.replyTo) {
+    const meeting = (await offersMeetingChat(chat)) ? MEETING_TOOLS : []
+    return [...common, ...PROJECT_CHAT_TOOLS, ...BOT_RUN_TOOLS, ...meeting]
+  }
+  return chat?.botId ? common : [...common, ...PROJECT_CHAT_TOOLS]
 }
 
 /** The browser page a chat drives: its project's, or for a bot's own chat, the bot's. */
@@ -229,7 +258,14 @@ function toContent(name: string, data: any): Array<Record<string, unknown>> {
     if (data.error) return [{ type: 'text', text: `${head} stopped: ${data.error}\n\n${data.answer ?? ''}`.trim() }]
     return [{ type: 'text', text: `${head} finished.\n\n${data.answer || '(no answer)'}` }]
   }
-  if (name === 'read_chat' || name === 'ask_bot' || name === 'link_pr' || name === 'pr_status' || name === 'request_secret') {
+  if (
+    name === 'read_chat' ||
+    name === 'ask_bot' ||
+    name === 'link_pr' ||
+    name === 'pr_status' ||
+    name === 'request_secret' ||
+    name === 'join_meeting'
+  ) {
     return [{ type: 'text', text: data.text }]
   }
   return [{ type: 'text', text: JSON.stringify(data, null, 2) }]

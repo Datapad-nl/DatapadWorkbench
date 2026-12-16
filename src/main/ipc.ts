@@ -164,7 +164,8 @@ import {
   scheduleBotTask,
   setHeartbeat,
   setHeartbeatCron,
-  stopSchedule
+  stopSchedule,
+  tellFromBot
 } from './chatTools'
 import { isBotRun } from './botRuns'
 import { unlinkPr } from './pullRequests'
@@ -216,6 +217,28 @@ import {
   telegramBotMessage,
   unpairTelegram
 } from './channels'
+import {
+  connectNotetakerAccount,
+  disconnectNotetakerAccount,
+  getNotetakerStatus,
+  joinMeetingNow,
+  registerNotetaker,
+  removeNotetakerPicture,
+  saveNotetakerAccount,
+  setMeetingProject,
+  setMeetingSkip,
+  setNotetakerActing,
+  setNotetakerCallWords,
+  setNotetakerDisplayName,
+  setNotetakerEnabled,
+  setNotetakerPicture,
+  setNotetakerTranscriptsInGit,
+  syncNotetakerCalendars
+} from './notetaker'
+import { ensureNotetaker, runLiveInstruction, runMeetingNotes } from './meetingNotes'
+import { joinMeeting } from './meetingJoin'
+import { startRecording } from './meetingRecorder'
+import type { CalendarProvider } from '../shared/notetaker'
 import { replySteps } from '../shared/steps'
 import {
   checkoutGit,
@@ -1019,6 +1042,74 @@ export function registerIpc(show: () => boolean): void {
   ipcMain.handle('channels:set-reachable', async (_event, input: { bots?: unknown; projects?: unknown }) =>
     setTelegramReachable(input ?? {})
   )
+
+  registerNotetaker({
+    onStatus: (status) => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send('notetaker:event', status)
+    },
+    ensureBot: ensureNotetaker,
+    meetings: {
+      bot: ensureNotetaker,
+      join: joinMeeting,
+      record: startRecording,
+      transcribe: async (bytes) => {
+        await ensureModelPack(VOICE_NOTE_PACK)
+        return transcribeVoiceNote(bytes)
+      },
+      notes: runMeetingNotes,
+      act: runLiveInstruction,
+      projects: listProjects,
+      tell: async (text) => {
+        const bot = await ensureNotetaker()
+        await tellFromBot(bot.id, await botChat(bot.id), text)
+      }
+    }
+  })
+  const calendarProvider = (value: unknown): CalendarProvider => {
+    if (value === 'microsoft' || value === 'google') return value
+    throw new Error('Unknown calendar')
+  }
+  ipcMain.handle('notetaker:get', async () => getNotetakerStatus())
+  ipcMain.handle(
+    'notetaker:saveAccount',
+    async (_event, provider: unknown, input: { clientId?: unknown; tenantId?: unknown; clientSecret?: unknown }) =>
+      saveNotetakerAccount(calendarProvider(provider), input ?? {})
+  )
+  ipcMain.handle('notetaker:connect', async (_event, provider: unknown) =>
+    connectNotetakerAccount(calendarProvider(provider))
+  )
+  ipcMain.handle('notetaker:disconnect', async (_event, provider: unknown) =>
+    disconnectNotetakerAccount(calendarProvider(provider))
+  )
+  ipcMain.handle('notetaker:setEnabled', async (_event, enabled: unknown) => setNotetakerEnabled(enabled === true))
+  ipcMain.handle('notetaker:setActing', async (_event, on: unknown) => setNotetakerActing(on === true))
+  ipcMain.handle('notetaker:setCallWords', async (_event, words: unknown) => setNotetakerCallWords(words))
+  ipcMain.handle('notetaker:setDisplayName', async (_event, name: unknown) =>
+    setNotetakerDisplayName(typeof name === 'string' ? name : '')
+  )
+  ipcMain.handle('notetaker:setSkip', async (_event, id: unknown, skip: unknown) =>
+    setMeetingSkip(String(id), skip === true)
+  )
+  ipcMain.handle('notetaker:setProject', async (_event, id: unknown, projectId: unknown) =>
+    setMeetingProject(String(id), typeof projectId === 'string' && projectId ? projectId : null)
+  )
+  ipcMain.handle('notetaker:joinNow', async (_event, link: unknown, projectId: unknown) =>
+    joinMeetingNow({ link, projectId: typeof projectId === 'string' && projectId ? projectId : null })
+  )
+  ipcMain.handle('notetaker:setTranscriptsInGit', async (_event, on: unknown) => setNotetakerTranscriptsInGit(on === true))
+  ipcMain.handle('notetaker:sync', async () => syncNotetakerCalendars())
+  ipcMain.handle('notetaker:pickPicture', async () => {
+    const window = BrowserWindow.getFocusedWindow()
+    const options = {
+      title: 'Choose a picture',
+      properties: ['openFile' as const],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+    }
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    if (result.canceled || result.filePaths.length === 0) return getNotetakerStatus()
+    return setNotetakerPicture(result.filePaths[0])
+  })
+  ipcMain.handle('notetaker:removePicture', async () => removeNotetakerPicture())
 
   // Only the names reach the window; values stay in the main process.
   ipcMain.handle('secrets:list', async () => listSecrets())

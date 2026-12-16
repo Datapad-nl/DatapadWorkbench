@@ -128,6 +128,11 @@ export function botDocumentsFolder(botId: string): string {
   return join(botFolder(botId), 'documents')
 }
 
+/** The notetaker bot's Obsidian vault, with its meeting notes and transcripts. */
+export function notetakerVaultPath(botId: string): string {
+  return join(botFolder(botId), 'vault')
+}
+
 /** What every bot knows: who the user is and what they work on. Every bot reads it, and asks before writing in it. */
 export function sharedMemoryFolder(): string {
   return join(app.getPath('userData'), 'workbench', 'memory')
@@ -404,6 +409,42 @@ export async function ensureChiefBot(agent: ChatAgent): Promise<{ bot: Bot; crea
       await saveBots(bots)
     }
     return { bot: withFolder(chiefs[0]), created: false }
+  })
+}
+
+/**
+ * The built-in meeting notetaker: made when there is none, on `agent`, with the instructions for its vault. Its
+ * instructions are the user's afterwards. `created` says whether it was made now.
+ */
+export async function ensureNotetakerBot(
+  agent: ChatAgent,
+  instructions: (vault: string) => string
+): Promise<{ bot: Bot; created: boolean }> {
+  return withBotsLock(async () => {
+    const bots = await loadBots()
+    const found = bots.find((bot) => bot.notetaker)
+    if (found) return { bot: withFolder(found), created: false }
+    const timestamp = now()
+    const botId = id()
+    const bot: StoredBot = {
+      id: botId,
+      name: 'Notetaker',
+      agent,
+      model: '',
+      effort: '',
+      conciseReplies: false,
+      instructions: instructions(notetakerVaultPath(botId)),
+      allowedTools: [],
+      mcpServers: [],
+      avatar: null,
+      notetaker: true,
+      createdAt: timestamp,
+      updatedAt: timestamp
+    }
+    await writePluginFolder(bot)
+    bots.push(bot)
+    await saveBots(bots)
+    return { bot: withFolder(bot), created: true }
   })
 }
 

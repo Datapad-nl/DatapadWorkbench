@@ -4,7 +4,15 @@
  * something to say. Kept apart from chatTools.ts so grok.ts and ipc.ts can ask without an import cycle.
  */
 
-export type BotRun = { botId: string; kind: 'schedule' | 'followUp'; note?: string }
+export type BotRun = {
+  botId: string
+  kind: 'schedule' | 'followUp'
+  note?: string
+  /** A folder outside its own the Notetaker may use in this run without asking: read only, or read and write. */
+  folder?: { path: string; write: boolean }
+  /** Takes what the run says with notify, instead of the bot's own chat. */
+  notify?: (message: string) => void
+}
 
 const runs = new Map<string, BotRun>()
 

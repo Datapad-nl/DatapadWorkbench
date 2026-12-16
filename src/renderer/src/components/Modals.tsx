@@ -42,6 +42,7 @@ import { useWorkspace } from '../workspace'
 import { SharedMemory } from './BotMemory'
 import { Icon } from './icons'
 import { ChannelSettings } from './ChannelSettings'
+import { NotetakerSettings } from './NotetakerSettings'
 import { McpSettings } from './McpSettings'
 import { ProviderSettings } from './ProviderSettings'
 import { LanguageSettings } from './LanguageSettings'
@@ -738,6 +739,13 @@ const SETTINGS_SECTIONS = [
     testId: 'settings-channels'
   },
   {
+    id: 'notetaker',
+    label: 'Notetaker',
+    group: 'Workbench',
+    description: 'Join your Teams and Google Meet meetings from your calendars and take notes.',
+    testId: 'settings-notetaker'
+  },
+  {
     id: 'appearance',
     label: 'Appearance',
     group: 'Workbench',
@@ -1259,6 +1267,8 @@ export function SettingsModal(): React.JSX.Element | null {
         return <McpSettings />
       case 'channels':
         return <ChannelSettings />
+      case 'notetaker':
+        return <NotetakerSettings />
       case 'appearance':
         return (
           <>
