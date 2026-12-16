@@ -1,15 +1,15 @@
 # Datapad Workbench
 
-Unofficial desktop for [Grok Build](https://grok.com/build) and [Claude Code](https://claude.com/claude-code). Projects in a sidebar, multiple chats at once, and bots that work in their own folders and on schedules.
-Thought process window, Browser window, Git Window. Talk to your agent with local voice.
+Unofficial desktop for [Grok Build](https://grok.com/build), [Claude Code](https://claude.com/claude-code) and [Codex](https://openai.com/codex), and for models from other inference providers on your own API key. Projects in a sidebar, multiple chats at once, and bots that work in their own folders and on schedules.
+Thought process window, Browser window, Git Window, Files window. Talk to your agent with local voice, or reach your bots from Telegram.
 
-Not affiliated with, endorsed by, or sponsored by SpaceXAI / xAI or Anthropic. “Grok” and “Grok Build” are their marks, as are “Claude” and “Claude Code”.
+Not affiliated with, endorsed by, or sponsored by SpaceXAI / xAI, Anthropic or OpenAI. “Grok” and “Grok Build” are their marks, as are “Claude” and “Claude Code”, and “Codex” and “ChatGPT”.
 
 ![Datapad Workbench](docs/screenshot.jpg)
 
 ## Run
 
-Installers are on [GitHub Releases](https://github.com/Datapad-nl/DatapadWorkbench/releases): a `.dmg` for Apple silicon Macs, an `.exe` for Windows (x64) and an `.AppImage` for Linux (x64). Installed builds check for a new release on start, download it in the background and install it when you quit. The Windows installer is not signed, so SmartScreen asks before it runs. You still need an agent installed and signed in (step 3 below).
+Installers are on [GitHub Releases](https://github.com/Datapad-nl/DatapadWorkbench/releases): a `.dmg` for Apple silicon Macs, an `.exe` for Windows (x64) and an `.AppImage` for Linux (x64). Installed builds check for a new release on start, download it in the background and install it when you quit. The Windows installer is not signed, so SmartScreen asks before it runs. You still need an agent signed in, or an inference provider's API key (step 3 below).
 
 To run from source, `npm run dev` opens a development window:
 
@@ -18,6 +18,8 @@ To run from source, `npm run dev` opens a development window:
 3. Install at least one agent and sign in:
    - the [Grok Build CLI](https://x.ai/news/grok-build-cli): `grok login` (SuperGrok)
    - [Claude Code](https://claude.com/claude-code): `claude auth login` (Claude Pro or Max)
+   - [Codex](https://openai.com/codex): ships with the app; sign in with `npx @openai/codex login` (ChatGPT plan)
+   - or no agent at all: add a provider's API key in Settings → Providers, and its models run on the app's own agent
 4. `npm install`
 5. `npm run dev`
 
@@ -43,7 +45,7 @@ node node_modules/electron/install.js
 npm run dev
 ```
 
-Chats are real Grok Build or Claude Code sessions. Sessions already on disk for a folder (`~/.grok/sessions`, `~/.claude/projects`) show up in that project.
+Chats are real Grok Build, Claude Code or Codex sessions, or sessions of the app's own agent for a provider's model. Grok Build and Claude Code sessions already on disk for a folder (`~/.grok/sessions`, or under `GROK_HOME` when that is set, and `~/.claude/projects`) show up in that project.
 
 `npm run typecheck` is the compile gate, `npm run lint` runs ESLint, and `npm test` runs the unit tests. CI runs all three. `npm run build` emits the Electron bundle to `out/`. `npm run dist` builds installers for the current platform into `dist/`.
 
@@ -94,7 +96,7 @@ You do not need `codegraph install` — that wires other agents. Attach a folder
 - Native window; size and pane layout persist
 - Projects in a sidebar, each with an optional local folder, color, and rename
 - Blur a project's name and icon in the sidebar for a screen recording
-- Closing the window closes it. Only a small part keeps running in the menu bar: the scheduler, the pull request watcher and agents in the middle of a turn. The window comes back when you open it again. The menu bar icon lists the bots with their next run and the chats waiting for an answer, plus Open at Login
+- Closing the window closes it. Only a small part keeps running in the menu bar: the scheduler, the pull request watcher, the Telegram channel and agents in the middle of a turn. The window comes back when you open it again. The menu bar icon lists the bots with their next run and the chats waiting for an answer, plus Open at Login
 
 **Voice**
 
@@ -105,10 +107,13 @@ You do not need `codegraph install` — that wires other agents. Attach a folder
 
 **Chats**
 
-- Multiple chats per project, each on Grok or Claude
-- Each chat has its own model and effort (menu next to Ask · Auto · Plan, or `/model` and `/effort`). A started chat can switch between Claude and Grok and keeps the conversation
+- Multiple chats per project, each on Grok, Claude, Codex or a model from an inference provider
+- Each chat has its own model and effort (menu next to Ask · Auto · Plan, or `/model` and `/effort`). A started chat can switch to another agent and keeps the conversation
 - Concurrent streams: switch tabs without cancelling
-- Real Grok Build and Claude Code sessions — sessions already on disk for a folder show up in that project
+- Real Grok Build, Claude Code and Codex sessions — Grok Build and Claude Code sessions already on disk for a folder show up in that project
+- Codex runs on your ChatGPT plan sign-in, lists its own models and effort levels, and asks before each tool that changes something
+- A provider's model runs on the app's own agent with only the provider's API key: no CLI and no sign-in. That agent reads, writes and edits files, searches, runs commands, fetches pages, uses MCP servers, asks for permission, has plan mode and `/compact`, and hands work to subagents
+- A chat's agent session closes after 15 minutes idle and loads again from its transcript with the next message. At most 8 stay open; a session with a running turn or a question waiting on you is never closed
 - Search the sidebar by project name, chat title, or anything said in a chat
 - A notification and Dock badge when a chat finishes or needs your approval while Workbench is in the background
 - Ask / Auto / Plan permission modes, including plan cards you can approve, revise, or abandon
@@ -117,6 +122,8 @@ You do not need `codegraph install` — that wires other agents. Attach a folder
 - Checkpoints and rewind of files plus later messages
 - Replies show the time they were posted, and the date too (with the year when it is not this year) for a message from an earlier day; hover for the full date
 - Click an image in a chat to see it larger in an overlay
+- A `mermaid` block in a reply shows as its diagram
+- A file path in a reply, or a Markdown link to a local file, opens as a tab in the browser pane: Markdown rendered, images, PDF and HTML as they are, other text as plain text. Only files inside the chat's project, worktree or bot folder open
 - Questions the agent asks during a turn show in the chat, and your answer goes back to it
 - A Claude chat shows its subagents and background commands above the composer, and the reply the agent writes when that work ends
 - Handoff: when the context passes 60% or 120k tokens, the chat offers to continue in a new chat that starts from a written summary (`/handoff`)
@@ -127,7 +134,8 @@ You do not need `codegraph install` — that wires other agents. Attach a folder
 - Thought process: live tool and activity stream
 - Browser: in-app webview with tabs; each project and bot keeps its own set, saved across restarts. The agent can drive the selected tab of its own project; pick and annotate a page element; screenshots; YouTube captions; a Developer Tools button; Forget cookies and logins
 - Git: branch, ahead/behind, commit graph, diffs, stage / unstage / discard, commit, checkout, new branch, merge a chat’s worktree branch back into the project
-- Knowledge: Obsidian-compatible `knowledge/` vault with a graph pane and generated maps
+- Files: the folder tree of the project, or of the chat's worktree, with each file's Git status and a Changes filter for uncommitted files. A file opens in an editor in place of the chat, with Save (`Cmd/Ctrl+S`), a Markdown preview and syntax highlighting from the languages installed in Settings
+- Knowledge: Obsidian-compatible `knowledge/` vault with a graph pane and generated maps; `mermaid` blocks in notes show as diagrams
 
 **Composer**
 
@@ -142,12 +150,13 @@ You do not need `codegraph install` — that wires other agents. Attach a folder
 Every chat gets the Workbench's `workbench` MCP server next to `browser`:
 
 - `show_visual`: a chart, diagram or mock-up drawn as HTML, shown sandboxed in the chat
-- `delegate` and `nudge`: hand a task to a child chat on Grok or Claude, optionally in its own worktree, wait for its answer, and send it back with a follow-up. Settings caps how many run at once
+- `delegate` and `nudge`: hand a task to a child chat on Grok, Claude, Codex or a provider's model, optionally in its own worktree, wait for its answer, and send it back with a follow-up. Settings caps how many run at once
 - `/conduct <job>`: the chat plans, hands each task to a subagent with acceptance criteria, and checks what comes back. A Claude chat with subagents allowed orchestrates them the same way
 - `list_chats`, `read_chat` and `start_chat`: look up and open other chats in the same project. A bot, from its own chat, can name a project (`list_projects` shows them) to give that project a job in a new chat and read its answer later
 - `schedule_task` and `cancel_schedule`: run a prompt in the project once or on a cron. Each schedule has its own chat in the sidebar with the time to its next run
 - `link_pr`, `pr_status` and `unlink_pr`: link a GitHub pull request to the chat, show its checks and review state, and wake the chat when checks finish, a review comes in or it closes. Uses the GitHub CLI (`gh`)
 - `request_secret`: the agent asks for an API key or token; you type it in a password field, it is kept encrypted with the system keychain per project, or per bot for a bot's own secrets, and set as an environment variable in the agent's shell. The model never sees the value
+- `validate_design` and `export_pdf`: check a DESIGN.md, and save a plain-text report as a PDF in the chat's design system (the built-in Harbour when none is set)
 
 **Bots**
 
@@ -160,17 +169,34 @@ Every chat gets the Workbench's `workbench` MCP server next to `browser`:
 - A Grok bot makes images with the image model (`image_gen`, `image_edit`)
 - Chief of staff: a bot the app makes, which cannot be deleted. On a heartbeat (every 30 minutes from 08:00 to 18:59 by default) it reads its checklist and the open work each bot keeps in `STATUS.md`, hands due work to the right bot with `ask_bot`, and notifies you only when something needs you. Each bot keeps a `LESSONS.md` in its memory that its sessions start with, and adds a rule there when something goes wrong. What a bot cannot solve itself, and every failed or interrupted run, goes in its `PROBLEMS.md`; the chief reviews those on the heartbeat, writes the lesson in that bot's `LESSONS.md` and removes the entry
 
+**Telegram**
+
+- Settings → Channels connects a Telegram bot: paste its token from @BotFather (kept encrypted with the system keychain), press Pair and send `/pair` with the code to that bot. From then on only that Telegram account is listened to
+- A direct message goes to the chief of staff, or to another bot when it starts with `@Name`. Settings chooses which bots and projects are reachable
+- Pair a group with Topics turned on and the bot as an admin that may manage topics, and each reachable bot and project gets its own topic. A project's topic runs a chat in that project; `/new` starts a fresh one. A topic made by hand is linked to the bot or project of its name. When Telegram refuses a topic or asks to wait, Settings shows why and the app tries again
+- A bot's messages, questions and approvals arrive in Telegram, with buttons to answer. Secrets are only asked for in the app. A reply to a message you typed in the app stays in the app; scheduled runs, heartbeats and a bot's own notices still go to Telegram
+- Voice notes are transcribed on this machine, and `/voice on` also sends each reply as a voice memo
+
+**Design systems**
+
+- A Design systems button at the bottom of the sidebar keeps a library of [DESIGN.md](https://github.com/google-labs-code/design.md) systems, each with a `decisions.md` for the reasons behind it. Start from the built-in Harbour, or import a DESIGN.md or a folder. Saving writes `tokens.json` and a report template next to it
+- Pick a system for a project, override it for one chat, or set a bot default that the bot's scheduled chats inherit. A chat override wins over the bot default, and that over the project's
+- Each ordinary turn sends the selected DESIGN.md, its decisions and the system's folder path to the chat's agent, on whatever model, with a bundled `workbench-design` skill. Slash commands skip this
+- Extract asks the active chat to write a DESIGN.md from a URL or file. Report previews a plain-text report in the system's style, and Save PDF saves it. Export folder makes a portable copy to import on another machine. See [docs/design-systems.md](docs/design-systems.md)
+
 **Settings**
 
-- One dialog with sections: Agent, Subagents, Voice, Memory, Secrets, MCP servers, Appearance and About
-- Default agent for new chats: Grok or Claude
-- Short replies: chats you talk to (Grok and Claude) answer briefly. Each bot has its own switch on its page
-- Grok signs in with `grok login` (SuperGrok), with an optional API-key fallback. Claude uses your `claude auth login`
-- Model and effort picker: Grok 4.6 by default; Claude chats list the models and effort levels Claude Code offers
+- One dialog with sections: Agent, Providers, Subagents, Voice, Memory, Secrets, MCP servers, Channels, Appearance, Languages and About
+- Default agent for new chats: Grok, Claude, Codex or a provider
+- Short replies: chats you talk to answer briefly, on any agent. Each bot has its own switch on its page
+- Grok signs in with `grok login` (SuperGrok), with an optional API-key fallback. Claude uses your `claude auth login`, Codex your `npx @openai/codex login`
+- Model and effort picker: Grok 4.6 by default; Claude and Codex chats list the models and effort levels their agent offers
+- Providers: add OpenRouter, OpenAI, Anthropic, Ollama or a custom endpoint, with its key and a choice of its models. Those models show in the chat model picker and on the bot page. Keys are kept encrypted with the system keychain
+- Languages: search Shiki's catalogue of TextMate grammars, or import a TextMate JSON file, for syntax highlighting in the Files editor
 - Subagents: the model for a conductor, the model for every worker, and how many run at once (or None)
 - Secrets: the names kept per project or per bot, with delete
 - Appearance: built-in themes plus import and export of custom themes, and a chat width (Standard, Wide, Wider or Full)
-- Usage snapshot in the status bar
+- Usage snapshot in the status bar, with the Codex plan's 5-hour and weekly limits for a Codex chat
 
 ## License
 
