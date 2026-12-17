@@ -461,7 +461,8 @@ function SectionLabel({
   addLabel,
   addTestId,
   open,
-  onToggle
+  onToggle,
+  badge
 }: {
   label: string
   onAdd?: () => void
@@ -470,6 +471,7 @@ function SectionLabel({
   /** With onToggle, the label folds the section open and shut. */
   open?: boolean
   onToggle?: () => void
+  badge?: React.ReactNode
 }): React.JSX.Element {
   return (
     <div className="mt-3 mb-1 flex h-6 items-center justify-between pr-1 pl-2">
@@ -491,7 +493,10 @@ function SectionLabel({
       ) : (
         <span className="text-[11px] font-semibold text-faint">{label}</span>
       )}
-      {onAdd && <IconButton icon="plus" label={addLabel ?? 'Add'} size={22} onClick={onAdd} testId={addTestId} />}
+      <div className="flex items-center gap-1.5">
+        {badge}
+        {onAdd && <IconButton icon="plus" label={addLabel ?? 'Add'} size={22} onClick={onAdd} testId={addTestId} />}
+      </div>
     </div>
   )
 }
@@ -848,6 +853,7 @@ export function Sidebar(): React.JSX.Element | null {
   const accountName = account ?? (plans.length ? 'Signed in' : 'Not signed in')
   // A search shows matching bots even in a collapsed section, as it does in a collapsed project.
   const botsOpen = Boolean(needle) || !botsCollapsed
+  const botsUnreadTotal = bots.reduce((sum, bot) => sum + (bot.unread ?? 0), 0)
 
   function renderProject(project: Project, projectChats: ChatSummary[]): React.JSX.Element {
     // Only a worktree whose parent project is not in the sidebar still shows as its own row.
@@ -1094,6 +1100,17 @@ export function Sidebar(): React.JSX.Element | null {
           addTestId="new-bot"
           open={botsOpen}
           onToggle={() => setBotsCollapsed((current) => !current)}
+          badge={
+            !botsOpen && botsUnreadTotal > 0 ? (
+              <span
+                data-testid="bots-unread"
+                className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-accent px-[5px] text-[11px] font-bold text-accent-ink tabular-nums"
+                title={`${botsUnreadTotal} new`}
+              >
+                {botsUnreadTotal}
+              </span>
+            ) : undefined
+          }
         />
         {!botsOpen ? null : bots.length === 0 ? (
           <div className="px-2 pb-1 text-[12px] text-faint">No bots yet.</div>
