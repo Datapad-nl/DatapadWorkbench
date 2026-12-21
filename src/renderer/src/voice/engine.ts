@@ -127,7 +127,8 @@ export function spokenCode(code: string): string {
 }
 
 export function speakableText(markdown: string): string {
-  let text = plainReply(markdown).replace(/```[\s\S]*?```/g, ' ')
+  // A code block still streaming has no closing fence yet: leave it out up to the end.
+  let text = plainReply(markdown).replace(/```[\s\S]*?```/g, ' ').replace(/```[\s\S]*$/, ' ')
   text = text.replace(/`([^`]+)`/g, (_span, code: string) => spokenCode(code))
   text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -346,11 +347,30 @@ export function takeSpeakableDelta(
   const rest = full.slice(prefix.length)
   if (!rest) return { speak: '', consumed: prefix }
   if (flush) return { speak: rest.trim(), consumed: full }
-  const complete = rest.match(/[^.!?]+[.!?]+(?:["')\]]+)?/g)
-  let used = complete ? complete.join('') : ''
+  // Up to the end of the last whole sentence, counting the stray punctuation the match skips,
+  // such as the period a paragraph break leaves, so consumed stays a prefix of full.
+  let used = ''
+  for (const m of rest.matchAll(/[^.!?]+[.!?]+(?:["')\]]+)?/g)) used = rest.slice(0, m.index + m[0].length)
   const leftover = rest.slice(used.length)
   if (leftover.trim().length >= STREAM_CLAUSE) used += leftover
-  return { speak: used.trim(), consumed: prefix + used }
+  return { speak: used.replace(/^[\s.!?]+/, '').trim(), consumed: prefix + used }
+}
+
+export function leftoverSpeak(full: string, consumed: string): string {
+  const a = full.replace(/\s+/g, ' ').trim()
+  const b = consumed.replace(/\s+/g, ' ').trim()
+  if (!a || a === b) return ''
+  if (!b) return a
+  if (a.startsWith(b)) return a.slice(b.length).trim()
+  if (a.toLowerCase().startsWith(b.toLowerCase())) return a.slice(b.length).trim()
+  if (b.toLowerCase().includes(a.toLowerCase())) return ''
+  // The texts part ways: say from the last sentence end they still share, not the whole reply again.
+  let i = 0
+  const n = Math.min(a.length, b.length)
+  while (i < n && a[i] === b[i]) i++
+  if (!i) return a
+  const end = Math.max(a.lastIndexOf('.', i - 1), a.lastIndexOf('!', i - 1), a.lastIndexOf('?', i - 1))
+  return end < 0 ? a : a.slice(end + 1).replace(/^[\s.!?]+/, '').trim()
 }
 
 function stopPlayback(): void {

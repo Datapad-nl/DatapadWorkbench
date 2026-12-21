@@ -8,6 +8,7 @@ vi.mock('./whisper', async (importOriginal) => ({
 
 import { DEFAULT_VOICE } from '../../../shared/types'
 import {
+  leftoverSpeak,
   micLevel,
   openLiveMicStream,
   resetSpokenLog,
@@ -16,6 +17,7 @@ import {
   speechDetector,
   startRecorder,
   stopSpeaking,
+  takeSpeakableDelta,
   transcribePcm,
   type PcmClip
 } from './engine'
@@ -398,6 +400,68 @@ describe('speakableText', () => {
     expect(
       speakableText('Committed as `a1fd985`. Run `git push -u origin HEAD` or `contexts.get(chatId)` now.')
     ).toBe('Committed as. Run or now.')
+  })
+})
+
+describe('takeSpeakableDelta', () => {
+  function stream(drafts: string[]): { said: string[]; consumed: string; full: string } {
+    const said: string[] = []
+    let consumed = ''
+    let full = ''
+    for (const draft of drafts) {
+      full = speakableText(draft)
+      const step = takeSpeakableDelta(full, consumed, false)
+      expect(full.startsWith(step.consumed)).toBe(true)
+      if (step.speak) said.push(step.speak)
+      consumed = step.consumed
+    }
+    return { said, consumed, full }
+  }
+
+  it('keeps reading after a paragraph break that follows a full sentence', () => {
+    const { said, consumed, full } = stream([
+      'Let me check the file.',
+      'Let me check the file.\n\nFound it.',
+      'Let me check the file.\n\nFound it. The cause is a typo.'
+    ])
+    expect(said).toEqual(['Let me check the file.', 'Found it.', 'The cause is a typo.'])
+    expect(leftoverSpeak(full, consumed)).toBe('')
+  })
+
+  it('keeps reading after a step break', () => {
+    const { said, consumed, full } = stream([
+      'Let me check the file.',
+      'Let me check the file.\n\n<!--step-->\n\nFound it. Done.'
+    ])
+    expect(said).toEqual(['Let me check the file.', 'Found it. Done.'])
+    expect(leftoverSpeak(full, consumed)).toBe('')
+  })
+
+  it('does not read a code block that is still open', () => {
+    const { said, consumed, full } = stream([
+      'Here is the fix.\n\n```ts\nconst a = b.c; x.y()\n',
+      'Here is the fix.\n\n```ts\nconst a = b.c; x.y()\n```\n\nThat solves it.'
+    ])
+    expect(said.join(' ')).not.toMatch(/const|x\.y/)
+    expect([...said, leftoverSpeak(full, consumed)].filter(Boolean).join(' ').replace(/\.+/g, '.')).toBe(
+      'Here is the fix. That solves it.'
+    )
+  })
+})
+
+describe('leftoverSpeak', () => {
+  it('says only what follows the last shared sentence when the texts differ', () => {
+    expect(leftoverSpeak('One thing. Two things. Three things.', 'One thing. Two thongs')).toBe('Two things. Three things.')
+  })
+
+  it('says the whole reply when nothing is shared', () => {
+    expect(leftoverSpeak('Hello there.', 'Goodbye.')).toBe('Hello there.')
+  })
+
+  it('keeps the plain cases', () => {
+    expect(leftoverSpeak('Done.', 'Done.')).toBe('')
+    expect(leftoverSpeak('Done. More.', 'Done.')).toBe('More.')
+    expect(leftoverSpeak('Done. More.', '')).toBe('Done. More.')
   })
 })
 

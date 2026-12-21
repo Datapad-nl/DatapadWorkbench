@@ -34,6 +34,7 @@ import {
   takeSpeakableDelta,
   transcribePcm,
   isJunkTranscript,
+  leftoverSpeak,
   type PcmClip,
   type Recorder
 } from './engine'
@@ -779,17 +780,6 @@ function latestUserText(messages: { role: string; content: string }[] | undefine
     if (messages[i].role === 'user') return speakableText(messages[i].content)
   }
   return ''
-}
-
-function leftoverSpeak(full: string, consumed: string): string {
-  const a = full.replace(/\s+/g, ' ').trim()
-  const b = consumed.replace(/\s+/g, ' ').trim()
-  if (!a || a === b) return ''
-  if (!b) return a
-  if (a.startsWith(b)) return a.slice(b.length).trim()
-  if (a.toLowerCase().startsWith(b.toLowerCase())) return a.slice(b.length).trim()
-  if (b.toLowerCase().includes(a.toLowerCase())) return ''
-  return a
 }
 
 const SAMPLE_FLOOR = 1600
