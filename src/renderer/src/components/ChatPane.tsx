@@ -64,6 +64,7 @@ import { VoiceBlob } from '../voice/VoiceBlob'
 import { useVoice } from '../voice/VoiceProvider'
 import { useStreamStatuses, useStreams, useWorkspace, type RightPaneId } from '../workspace'
 import { AgentReply } from './AgentReply'
+import { ComposerFooter } from './ComposerFooter'
 import { AgentGlyph, Icon, IconButton, type IconName } from './icons'
 import { ZoomImage } from './ImageLightbox'
 import { Markdown } from './Markdown'
@@ -477,6 +478,7 @@ export function ChatPane({
             onHandoff={() => void sendMessage(activeChat.id, handoffPrompt(''))}
           />
           <Composer
+            tokensPerSecond={activeAgent === 'workbench' ? contexts[activeChat.id]?.tokensPerSecond : undefined}
             key={activeChat.id}
             streaming={Boolean(streamingNow)}
             progress={streamingNow ? progress.label : ''}
@@ -2419,6 +2421,7 @@ function joinBy<T>(sent: T[], typed: T[], key: (item: T) => string): T[] {
 }
 
 function Composer({
+  tokensPerSecond,
   streaming,
   progress,
   mode,
@@ -2442,6 +2445,7 @@ function Composer({
   onQuestion,
   onRewindMenu
 }: {
+  tokensPerSecond?: number
   streaming: boolean
   progress: string
   mode: PermissionMode
@@ -3342,13 +3346,7 @@ function Composer({
           )}
         </div>
       </div>
-      <div className="mt-2 truncate text-center text-[11px] tabular-nums text-faint" title={status ?? undefined}>
-        {status ?? (
-          <>
-            ↵ send · ⇧↵ new line · Esc Esc rewind · {MODE_HINT[mode]}
-          </>
-        )}
-      </div>
+      <ComposerFooter status={status} modeHint={MODE_HINT[mode]} tokensPerSecond={tokensPerSecond} />
       </div>
     </div>
   )

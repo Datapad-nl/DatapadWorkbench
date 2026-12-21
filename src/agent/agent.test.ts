@@ -2,7 +2,7 @@ import { existsSync } from 'fs'
 import { mkdtemp, readFile, readdir, rm, writeFile, mkdir } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAgent, type Agent } from './server'
 import { createServer, type Server } from 'http'
 import type { AddressInfo } from 'net'
@@ -83,13 +83,13 @@ afterEach(async () => {
 type Script = FakeReply[] | ((body: Record<string, unknown>, index: number) => FakeReply)
 
 /** An agent with one provider whose model answers from `script`, and one new session. */
-async function start(script: Script, options: { model?: Record<string, unknown>; session?: Record<string, unknown>; workbench?: Record<string, unknown>; backend?: string } = {}) {
+async function start(script: Script, options: { providerName?: string; model?: Record<string, unknown>; session?: Record<string, unknown>; workbench?: Record<string, unknown>; backend?: string } = {}) {
   server = await fakeProvider((body, index) => (typeof script === 'function' ? script(body, index) : (script[index] ?? chatText('(script ran out)'))))
   const app = client(home)
   agents.push(app.agent)
   const providers = [{
     id: 'p',
-    name: 'Test Provider',
+    name: options.providerName ?? 'Test Provider',
     backend: options.backend ?? 'chat_completions',
     baseUrl: server.url,
     apiKey: 'sk-secret-key',
@@ -134,6 +134,17 @@ describe('the protocol', () => {
 })
 
 describe('a turn', () => {
+  it('measures output after the first token and excludes prompt time', async () => {
+    const app = await start([chatText('Hello there', { prompt_tokens: 5000, completion_tokens: 11 })])
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => app.kinds().includes('agent_message_chunk') ? 9500 : 9000)
+    try {
+      await app.prompt('Hello')
+      expect(app.updates.find(update => update.sessionUpdate === 'usage_update')?.tokensPerSecond).toBe(20)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('streams a reply, reports usage and ends with turn_completed', async () => {
     await writeFile(join(dir, 'AGENTS.md'), 'Always use tabs.')
     const app = await start([chatText('Hello there', { prompt_tokens: 200, completion_tokens: 10 })], {
@@ -493,6 +504,25 @@ describe('compaction', () => {
 describe('MCP servers', () => {
   const fixture = { type: 'stdio', name: 'fix', command: process.execPath, args: [join(__dirname, 'fixtures/mcp-server.mjs')], env: [{ name: 'FIXTURE_VALUE', value: 'from-config' }] }
   const broken = { type: 'stdio', name: 'broken', command: join(tmpdir(), 'no-such-mcp-server-binary'), args: [], env: [] }
+
+  it('defers LM Studio schemas until requested and keeps permission checks', async () => {
+    const app = await start([
+      chatText('Hello'),
+      chatToolCall('find_mcp_tools', { query: 'mcp__fix__secret' }),
+      chatToolCall('mcp__fix__secret', {}, 'call_2'),
+      chatText('Done'),
+      chatText('Bye')
+    ], { providerName: 'LM Studio', session: { mcpServers: [fixture] } })
+    await app.prompt('Hi there')
+    expect(sentTools(0)).toEqual(expect.arrayContaining(['read_file', 'find_mcp_tools']))
+    expect(sentTools(0).some(name => name.startsWith('mcp__'))).toBe(false)
+    await app.prompt('Use the secret tool')
+    expect(sentTools(2)).toContain('mcp__fix__secret')
+    expect(sentTools(2)).not.toContain('mcp__fix__echo')
+    expect(app.asked).toHaveLength(1)
+    await app.prompt('Thanks')
+    expect(sentTools(4)).toEqual(sentTools(0))
+  })
 
   it('offers a stdio server\'s tools under mcp__<server>__<tool> and calls them', async () => {
     const app = await start([

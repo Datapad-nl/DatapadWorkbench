@@ -2,6 +2,7 @@ import { appendFile, mkdir, readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { chatCompletions } from './chatCompletions'
 import { connectMcp, type McpConnection, type McpServer } from './mcp'
+import { discoveryTool, isLocalStudio, requestTools } from './localTools'
 import { anthropicMessages } from './messages'
 import { RpcError } from './rpc'
 import { builtinTools, PLAN_HIDDEN, planEntries, SUBTASK_HIDDEN, taskTool, type Tool, type ToolResult } from './tools'
@@ -303,7 +304,12 @@ export class Session {
   private offered(nested = false): Tool[] {
     if (!this.toolsOn) return []
     const tools = this.allTools(nested)
-    return this.mode === 'plan' ? tools.filter((tool) => !PLAN_HIDDEN.has(tool.spec.name)) : tools
+    const allowed = this.mode === 'plan' ? tools.filter((tool) => !PLAN_HIDDEN.has(tool.spec.name)) : tools
+    if (this.mcp.tools.length && isLocalStudio(this.target().provider)) {
+      const external = allowed.filter(tool => tool.spec.name.startsWith('mcp__'))
+      if (external.length) allowed.push(discoveryTool(external))
+    }
+    return allowed
   }
 
   private target(): { provider: Provider; model: ProviderModel } {
@@ -390,7 +396,7 @@ export class Session {
           model,
           system: this.system(instructions, provider, model, nested),
           messages: model.images === false ? messages.map(withoutImages) : messages,
-          tools: this.offered(nested).map((tool) => tool.spec),
+          tools: requestTools(this.offered(nested), messages),
           // An effort the model does not list would be refused by its API.
           effort: model.efforts?.includes(this.effort) ? this.effort : undefined
         },
@@ -415,9 +421,16 @@ export class Session {
       const shown = { text: false, thought: false }
       for (;;) {
         const partial = { text: '', thought: '' }
+        // Time only streamed output, excluding prompt processing and trailing usage packets.
+        let firstOutput: number | undefined
+        let lastOutput = 0
         const stream =
           (kind: 'text' | 'thought', sessionUpdate: string) =>
           (text: string): void => {
+            if (text) {
+              lastOutput = performance.now()
+              firstOutput ??= lastOutput
+            }
             const lead = !partial[kind] && shown[kind] ? '\n\n' : ''
             partial[kind] += text
             shown[kind] = true
@@ -439,8 +452,13 @@ export class Session {
         }
         if (reply.content.length > 0) this.push({ role: 'assistant', content: reply.content })
         this.used = reply.used || estimate(this.context)
-        this.update({ sessionUpdate: 'usage_update', used: this.used, size: this.window() })
         const calls = reply.content.filter((block) => block.type === 'tool_call')
+        const elapsed = lastOutput - (firstOutput ?? lastOutput)
+        // The first token has already arrived. Tool arguments are not timed by the text callbacks.
+        const rate = !calls.length && elapsed >= 100 && reply.outputTokens > 1
+          ? ((reply.outputTokens - 1) * 1000) / elapsed
+          : undefined
+        this.update({ sessionUpdate: 'usage_update', used: this.used, size: this.window(), tokensPerSecond: rate })
         if (calls.length === 0) return reply.truncated ? 'max_tokens' : 'end_turn'
         this.push({ role: 'user', content: await this.runCalls(calls, signal, false) })
         if (signal.aborted) return 'cancelled'

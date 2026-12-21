@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { contextFromUpdate, contextLabel, handoffAdvised, handoffOpening, handoffPrompt } from './handoff'
 
 describe('contextFromUpdate', () => {
+  it('keeps generation speed only for valid samples from the current call', () => {
+    const usage = { sessionUpdate: 'usage_update', used: 200, size: 8000 }
+    const before = contextFromUpdate({ ...usage, tokensPerSecond: 23.45 })!
+    expect(before.tokensPerSecond).toBe(23.45)
+    for (const tokensPerSecond of [undefined, 0, -1, Infinity, NaN]) {
+      expect(contextFromUpdate({ ...usage, tokensPerSecond }, before)?.tokensPerSecond).toBeUndefined()
+    }
+  })
+
   it("reads Claude Code's usage_update", () => {
     expect(contextFromUpdate({ sessionUpdate: 'usage_update', used: 84_000, size: 200_000 })).toEqual({
       used: 84_000,

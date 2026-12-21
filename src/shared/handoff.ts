@@ -11,6 +11,7 @@ type ContextUpdate = {
   sessionUpdate?: string
   used?: number
   size?: number
+  tokensPerSecond?: number
   usage?: { inputTokens?: number; modelCalls?: number }
   tokens_used?: number
   context_window?: number
@@ -28,7 +29,8 @@ export function contextFromUpdate(update: ContextUpdate, before?: ChatContext): 
     // Claude Code, after each turn and after a compaction.
     case 'usage_update': {
       const used = count(update.used)
-      return used === null ? null : { used, size: count(update.size) || size }
+      const rate = count(update.tokensPerSecond)
+      return used === null ? null : { used, size: count(update.size) || size, ...(rate ? { tokensPerSecond: rate } : {}) }
     }
     // Grok Build gives the turn's input over all its model calls.
     case 'turn_completed': {

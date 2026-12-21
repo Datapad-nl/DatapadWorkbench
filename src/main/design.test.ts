@@ -26,6 +26,10 @@ afterEach(async () => {
   await rm(state.dir, { recursive: true, force: true })
 })
 
+it('sends only the selection status when no design is active', async () => {
+  expect(await designContext('p', 'one')).toBe('No design system selected.')
+})
+
 it('resolves component references, emits standard tokens and escapes report content', async () => {
   const { preview, tokens } = await compileDesign(design, 'Title\n<script>alert(1)</script>')
   expect(preview.components).toContainEqual({ key: 'button-primary', background: '#145958', color: '#ffffff' })

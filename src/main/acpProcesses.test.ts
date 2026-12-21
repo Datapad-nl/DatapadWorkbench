@@ -267,7 +267,10 @@ describe('agent processes for bots', () => {
     expect(shared.calls.filter((call) => call.method === 'session/new')).toHaveLength(1)
     const botSessions = own.calls.filter((call) => call.method === 'session/new')
     expect(botSessions).toHaveLength(2)
-    expect(botSessions[0].params._meta).toEqual({ rules: 'browser rule\n\nBe the chief.' })
+    const rules = (botSessions[0].params._meta as { rules: string }).rules
+    expect(rules).toContain('browser rule')
+    expect(rules).toContain('validate_design')
+    expect(rules).toContain('Be the chief.')
 
     // Prompts go to the process the session lives on.
     await promptSession(bot, 'hello')
@@ -655,6 +658,15 @@ describe('short replies', () => {
   const rulesOf = (call: Call | undefined): string => (call?.params._meta as { rules: string }).rules
   const promptOf = (call: Call | undefined): string =>
     (call?.params.systemPrompt as { content: Array<{ text: string }> }).content[0].text
+
+  it('sets static design guidance once for Claude and Codex chats', async () => {
+    for (const agent of ['claude', 'codex'] as const) {
+      await newSession('/project', null, agent, 'chat-1')
+      const prompt = promptOf(fake.procs.at(-1)!.calls.find(call => call.method === 'session/new'))
+      expect(prompt.match(/validate_design/g)).toHaveLength(1)
+      expect(prompt).toContain('export_pdf')
+    }
+  })
 
   it('adds nothing by default', async () => {
     await newSession('/project', null, 'grok', 'chat-1')

@@ -752,6 +752,7 @@ export type AgentCommand = { name: string; description: string; hint?: string }
 /** What is running right now, for a window that loads or reloads mid-turn. */
 /** Tokens the conversation takes in each model call, and the model's window when known. */
 export type ChatContext = {
+  tokensPerSecond?: number
   used: number
   size: number | null
   /** Grok Build reports a turn's total, so `used` is the turn's average per model call. */

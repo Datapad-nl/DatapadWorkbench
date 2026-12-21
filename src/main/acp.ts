@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'child_process'
 import readline from 'readline'
 import { onlyMcpServers, toAcpMcpServers } from '../shared/mcp'
 import { agentToolRule, conductorRule, conductorWorkerModel } from '../shared/conductor'
+import designSkill from '../../resources/skills/workbench-design/SKILL.md?raw'
 import { SHORT_REPLIES_RULE } from '../shared/replyStyle'
 import { isToolAllowed, toolCallName } from '../shared/botTools'
 import { BROWSER_SESSION_RULE, agentHookSettings, browserMcpServers } from './browserAgent'
@@ -155,6 +156,7 @@ export type SessionUpdate = {
     /** Context use: Claude Code's `usage_update`, Grok's `turn_completed` and auto-compact notices. */
     used?: number
     size?: number
+    tokensPerSecond?: number
     usage?: { inputTokens?: number; modelCalls?: number }
     tokens_used?: number
     context_window?: number
@@ -1283,7 +1285,13 @@ async function sessionConfig(
   pluginDir?: string | null
 ): Promise<Record<string, unknown>> {
   const { scopes, env: secrets } = await chatSecrets(chatId)
-  const rules = [BROWSER_SESSION_RULE, extraRules?.trim(), secretsRule(Object.keys(secrets).sort(), scopes)]
+  // Keep static design guidance out of the growing transcript. The selection still travels with each turn.
+  const rules = [
+    BROWSER_SESSION_RULE,
+    chatId ? designSkill.replace(/^---[\s\S]*?\n---\s*/, '').trim() : null,
+    extraRules?.trim(),
+    secretsRule(Object.keys(secrets).sort(), scopes)
+  ]
     .filter(Boolean)
     .join('\n\n')
   // A bot's chats get only the servers chosen on its page.

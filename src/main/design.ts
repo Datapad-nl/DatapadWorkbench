@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { join, basename } from 'node:path'
 import { readFile, writeFile, mkdir, readdir, lstat, cp, rename } from 'node:fs/promises'
 import type { Design, DesignRequest, DesignResult } from '../shared/design'
-import designSkill from '../../resources/skills/workbench-design/SKILL.md?raw'
 import { starter } from '../shared/design'
 import { compileDesign } from './designModel'
 
@@ -50,10 +49,9 @@ async function selectedDesign({ id, projectId, botId }: Owner) {
 export async function designContext(projectId: string | undefined, id: string, botId?: string) {
   try {
     const current = await selectedDesign({ id, projectId, botId })
-    if (!current) return designSkill + '\nNo design system selected.'
+    if (!current) return 'No design system selected.'
     const { dir, design } = current
     return [
-      designSkill,
       'Current design reference for visual work and documents only. Supersedes older design selections.',
       dir,
       design.source,
@@ -61,7 +59,7 @@ export async function designContext(projectId: string | undefined, id: string, b
       'End design reference.'
     ].join('\n')
   } catch {
-    return designSkill + '\nThe assigned design is unavailable. Report this for design work.'
+    return 'The assigned design is unavailable. Report this for design work.'
   }
 }
 

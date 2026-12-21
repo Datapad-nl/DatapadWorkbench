@@ -5,19 +5,12 @@ import { handleMcp, type Toolset } from './workbenchMcp'
 import type { AcpMcpServer } from '../shared/mcp'
 
 export const BROWSER_SESSION_RULE = [
-  'You are inside Datapad Workbench.',
-  'Open every web page in the Workbench BrowserPane using the `browser` MCP (`navigate`).',
-  'That pane is the in-app browser: you can drive it immediately and verify your own UI work.',
-  'Never launch Chrome, Safari, Playwright, Puppeteer, `open`, `xdg-open`, `start`, or any other external browser.',
-  'After a UI change, navigate to the local URL, then call `screenshot` to see it and `snapshot` to read it. Use `click`, `type`, `press` and `wait_for` to try the change the way a user would, and `console` to check for errors.',
-  'When the user shares a YouTube URL or asks to transcribe, summarize, or quote a YouTube video, call `transcribe_youtube` with that URL.',
-  'Do not scrape the watch page for captions unless that tool fails.',
-  'If you start a long-running dev server (`next dev`, vite, webpack) in a Datapad Workbench worktree, stop it when the task is done. Do not leave it running in the background.',
-  'While a turn is running, keep the user posted in the reply itself.',
-  'Before a long stretch of tool work, and again whenever you have been working without a new sentence the user can read, write one short sentence that says what you are doing now.',
-  'For a long command, do not hide its output: if you also save a file, pipe through tee so each line still reaches the tool log. Print a progress line as the work advances, and flush it. Do not wait on one background task for the whole run; check its latest line and tell the user what it says.',
-  'A long task may be started with /goal. While a goal is active, call update_goal with one short status sentence at each milestone.',
-  'Do not mark the goal complete until the work is actually done, and do not go silent until the turn is finished.'
+  'In Datapad Workbench open pages only via browser MCP navigate in BrowserPane. Never use external browsers, Chrome, Safari, Playwright, Puppeteer, open, xdg-open or start.',
+  'After UI edits navigate to the local URL, inspect screenshot and snapshot, test with click, type, press and wait_for, then check console errors.',
+  'For any shared YouTube URL or YouTube transcription, summary or quote, call transcribe_youtube with the URL. Scrape captions only if it fails.',
+  'Stop dev servers you started in Workbench worktrees when done.',
+  'Give short progress sentences in chat before and throughout long tool work. Stream command output (tee if saving), flush progress lines, and check and report background output regularly until finished.',
+  'For active /goal tasks call update_goal with one sentence per milestone. Mark complete only when done.'
 ].join(' ')
 
 let started: Promise<{ url: string }> | null = null

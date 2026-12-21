@@ -125,7 +125,7 @@ All are `session/update` with params `{ sessionId, update }`. `update` is one of
 
 { sessionUpdate: 'plan', entries: [{ content, status: 'pending' | 'in_progress' | 'completed', priority: 'medium' }] }
 
-{ sessionUpdate: 'usage_update', used, size }
+{ sessionUpdate: 'usage_update', used, size, tokensPerSecond? }
 { sessionUpdate: 'auto_compact_started', tokens_used, context_window }
 { sessionUpdate: 'auto_compact_completed', tokens_after }
 { sessionUpdate: 'current_mode_update', currentModeId }
