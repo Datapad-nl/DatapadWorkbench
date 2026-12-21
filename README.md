@@ -1,7 +1,10 @@
 # Datapad Workbench
 
-Unofficial desktop for [Grok Build](https://grok.com/build), [Claude Code](https://claude.com/claude-code) and [Codex](https://openai.com/codex), and for models from other inference providers on your own API key. Projects in a sidebar, multiple chats at once, and bots that work in their own folders and on schedules.
-Thought process window, Browser window, Git Window, Files window. Talk to your agent with local voice, or reach your bots from Telegram.
+A desktop workspace for running AI agents, managing projects and scheduling tasks for bots using local or cloud models.
+
+Work with [Grok Build](https://grok.com/build), [Claude Code](https://claude.com/claude-code) or [Codex](https://openai.com/codex). Connect a local model through LM Studio or use your own API key with a cloud provider.
+
+Run multiple chats side by side, browse files, review Git changes and test your work in the built-in browser. Talk to agents using local voice input. Give each bot its own folder, memory and schedule, and reach it through Telegram.
 
 Not affiliated with, endorsed by, or sponsored by SpaceXAI / xAI, Anthropic or OpenAI. “Grok” and “Grok Build” are their marks, as are “Claude” and “Claude Code”, and “Codex” and “ChatGPT”.
 
