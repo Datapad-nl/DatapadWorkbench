@@ -1,6 +1,6 @@
 # Datapad Workbench
 
-A desktop workspace for running AI agents, managing projects and scheduling tasks for bots using local or cloud models.
+A multi-agent AI harness and desktop workspace for coding, automation and autonomous bots. Supports local and cloud models.
 
 Work with [Grok Build](https://grok.com/build), [Claude Code](https://claude.com/claude-code) or [Codex](https://openai.com/codex). Connect a local model through LM Studio or use your own API key with a cloud provider.
 
