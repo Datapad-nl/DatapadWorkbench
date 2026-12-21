@@ -22,7 +22,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "^0.100.0",
+    "@agentclientprotocol/claude-agent-acp": "^0.119.0",
     "@agentclientprotocol/codex-acp": "^2.14.0",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-javascript": "^6.2.5",

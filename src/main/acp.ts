@@ -1509,6 +1509,14 @@ function resetClaudeOptions(): void {
   claudeOptionsCache.clear()
 }
 
+/**
+ * Claude Code was updated on disk. Its process ends when no chat is on it, so the next start, and the
+ * model list read from it, use the new one. Chats keep their process; it ends with the last of them.
+ */
+export function refreshClaudeAfterUpdate(): void {
+  if ([...claudeConn.liveSessions].every((sessionId) => sessionId === claudeProbeId)) abortAgent('claude')
+}
+
 /** Claude Code's model list, and the effort levels of `model` ('' is the default). */
 export function getClaudeOptions(model: string): Promise<ClaudeOptions | null> {
   const key = model || 'default'

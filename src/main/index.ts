@@ -2,7 +2,8 @@ import { app, autoUpdater, BrowserWindow, dialog, shell } from 'electron'
 import { join } from 'path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { startUpdater, stopUpdater } from './updater'
-import { stopAgents } from './acp'
+import { refreshClaudeAfterUpdate, stopAgents } from './acp'
+import { startClaudeUpdates } from './claudeCli'
 import icon from '../../resources/icon.png?asset'
 import { startBrowserAgentServer } from './browserAgent'
 import { activeBrowserScope, attachBrowser, navigateBrowser, prepareBrowser, sanitizeUrl } from './browser'
@@ -239,6 +240,7 @@ app.whenReady().then(async () => {
   // It can also break while the app runs; the sidebar would empty with no word why.
   onUnreadableProjects((aside) => void warnUnreadableProjects(aside))
   startUpdater()
+  startClaudeUpdates(refreshClaudeAfterUpdate)
 
   app.on('activate', showWindow)
   app.on('second-instance', showWindow)

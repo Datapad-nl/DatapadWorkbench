@@ -4,7 +4,7 @@ import { EventEmitter } from 'events'
 import { existsSync } from 'fs'
 import { createRequire } from 'module'
 import { homedir } from 'os'
-import { join, sep } from 'path'
+import { dirname, join, sep } from 'path'
 import { type Readable, Writable } from 'stream'
 import type { ClaudeCliInfo } from '../shared/types'
 
@@ -35,6 +35,84 @@ export function claudeBinary(): string {
     if (existsSync(candidate)) return candidate
   }
   return 'claude'
+}
+
+/** The user's own Claude Code, or null when there is none. */
+function installedClaude(): string | null {
+  const binary = claudeBinary()
+  return binary === 'claude' ? null : binary
+}
+
+/** The Claude Code that comes with the adapter, as a file. Null when it cannot be found. */
+function bundledClaude(): string | null {
+  try {
+    const adapter = createRequire(__filename).resolve('@agentclientprotocol/claude-agent-acp/package.json')
+    const sdk = createRequire(join(dirname(adapter), 'package.json')).resolve(
+      `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude${process.platform === 'win32' ? '.exe' : ''}`
+    )
+    return unpackedPath(sdk)
+  } catch {
+    return null
+  }
+}
+
+/** What `claude --version` prints, as numbers: `2.1.326 (Claude Code)` is [2, 1, 326]. Null when it did not say. */
+function claudeVersion(binary: string): Promise<number[] | null> {
+  return new Promise((resolve) => {
+    execFile(binary, ['--version'], { timeout: 8_000, encoding: 'utf8', maxBuffer: 64_000 }, (_error, stdout) => {
+      const match = /^\d+(\.\d+)*/.exec(String(stdout ?? '').trim())
+      resolve(match ? match[0].split('.').map(Number) : null)
+    })
+  })
+}
+
+/** Whether version `a` is newer than `b`, by number per segment. */
+export function isNewerVersion(a: number[], b: number[]): boolean {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0)
+    if (diff !== 0) return diff > 0
+  }
+  return false
+}
+
+let newerChoice: Promise<string | null> | null = null
+
+/** The user's Claude Code when it is newer than the bundled one. Asked once, until an update. */
+function newerInstall(): Promise<string | null> {
+  newerChoice ??= (async () => {
+    const installed = installedClaude()
+    const bundled = bundledClaude()
+    if (!installed || !bundled) return null
+    const [mine, theirs] = await Promise.all([claudeVersion(installed), claudeVersion(bundled)])
+    return mine && theirs && isNewerVersion(mine, theirs) ? installed : null
+  })()
+  return newerChoice
+}
+
+/**
+ * Keeps the user's Claude Code current, so new models reach the picker without an app update: shortly
+ * after start, then daily, it runs `claude update`. `onUpdated` runs after an update that changed the version.
+ */
+export function startClaudeUpdates(onUpdated: () => void): void {
+  const run = async (): Promise<void> => {
+    const installed = installedClaude()
+    if (!installed) return
+    const before = await claudeVersion(installed)
+    await new Promise<void>((resolve) => {
+      execFile(installed, ['update'], { timeout: 300_000, encoding: 'utf8', maxBuffer: 1_000_000 }, (error) => {
+        if (error) console.warn('Claude Code did not update:', error.message)
+        resolve()
+      })
+    })
+    const after = await claudeVersion(installed)
+    if (before && after && isNewerVersion(after, before)) {
+      newerChoice = null
+      onUpdated()
+    }
+  }
+  const tick = (): void => void run().catch(() => {})
+  setTimeout(tick, 60_000).unref()
+  setInterval(tick, 24 * 60 * 60_000).unref()
 }
 
 /** A running agent: a child process, or the Claude adapter in a utility process made to look like one. */
@@ -71,7 +149,8 @@ export function hostScriptPath(): string {
 export async function startClaudeAdapter(): Promise<AgentProcess> {
   // In a packaged app the adapter and the Claude Code binary it launches must
   // be real files, so they ship unpacked next to the asar archive.
-  const entry = unpackedPath(createRequire(__filename).resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))
+  // The package's exports map hides dist/, so find it next to its package.json.
+  const entry = unpackedPath(join(dirname(createRequire(__filename).resolve('@agentclientprotocol/claude-agent-acp/package.json')), 'dist', 'index.js'))
   const env: NodeJS.ProcessEnv = { ...process.env }
   // Started from inside a Claude Code session (a terminal agent, say), the app
   // inherits that session's markers. Drop them so chats are their own sessions.
@@ -83,6 +162,11 @@ export async function startClaudeAdapter(): Promise<AgentProcess> {
   // Ask rather than trust the cache: the first chat after launch starts before anything filled it.
   const info = await getClaudeCliInfo().catch(() => null)
   if (info?.signedIn) delete env.ANTHROPIC_API_KEY
+  // The adapter brings its own Claude Code. The user's install updates by itself, so use it once it is newer.
+  if (!env.CLAUDE_CODE_EXECUTABLE) {
+    const newer = await newerInstall()
+    if (newer) env.CLAUDE_CODE_EXECUTABLE = newer
+  }
   return forkAgent(hostScriptPath(), [entry], env, 'Claude Code')
 }
 

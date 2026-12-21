@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyAskElicitationResponse, askUserQuestionsToCreateRequest } from '@agentclientprotocol/claude-agent-acp/dist/elicitation.js'
+import { applyAskElicitationResponse, askUserQuestionsToCreateRequest } from '../../node_modules/@agentclientprotocol/claude-agent-acp/dist/elicitation.js'
 import { elicitationResult, parseAsk, type QuestionOutcome } from './questions'
 
 type AskQuestion = Parameters<typeof applyAskElicitationResponse>[2][number]
