@@ -11,6 +11,7 @@ import { IndexStatus } from './OrientationCard'
 
 const WIDTH_KEY = 'workbench.sidebarWidth'
 const COLLAPSED_KEY = 'workbench.collapsedProjects'
+const MEETINGS_COLLAPSED_KEY = 'workbench.collapsedMeetings'
 const BLURRED_KEY = 'workbench.blurredProjects'
 const BOTS_COLLAPSED_KEY = 'workbench.botsCollapsed'
 const DEFAULT_WIDTH = 272
@@ -460,7 +461,8 @@ function SectionLabel({
   addLabel,
   addTestId,
   open,
-  onToggle
+  onToggle,
+  badge
 }: {
   label: string
   onAdd?: () => void
@@ -469,6 +471,7 @@ function SectionLabel({
   /** With onToggle, the label folds the section open and shut. */
   open?: boolean
   onToggle?: () => void
+  badge?: React.ReactNode
 }): React.JSX.Element {
   return (
     <div className="mt-3 mb-1 flex h-6 items-center justify-between pr-1 pl-2">
@@ -490,7 +493,10 @@ function SectionLabel({
       ) : (
         <span className="text-[11px] font-semibold text-faint">{label}</span>
       )}
-      {onAdd && <IconButton icon="plus" label={addLabel ?? 'Add'} size={22} onClick={onAdd} testId={addTestId} />}
+      <div className="flex items-center gap-1.5">
+        {badge}
+        {onAdd && <IconButton icon="plus" label={addLabel ?? 'Add'} size={22} onClick={onAdd} testId={addTestId} />}
+      </div>
     </div>
   )
 }
@@ -649,6 +655,10 @@ export function Sidebar(): React.JSX.Element | null {
   } = useWorkspace()
   const { bots, createBot } = useBots()
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => readFlags(COLLAPSED_KEY))
+  // Projects whose Meetings group is folded; kept across restarts, like a collapsed project.
+  const [meetingsCollapsed, setMeetingsCollapsed] = useState<Record<string, boolean>>(() =>
+    readFlags(MEETINGS_COLLAPSED_KEY)
+  )
   // Names hidden for screen recordings; kept across restarts.
   const [blurred, setBlurred] = useState<Record<string, boolean>>(() => readFlags(BLURRED_KEY))
   const [botsCollapsed, setBotsCollapsed] = useState(() => localStorage.getItem(BOTS_COLLAPSED_KEY) === 'true')
@@ -667,6 +677,10 @@ export function Sidebar(): React.JSX.Element | null {
   useEffect(() => {
     localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsed))
   }, [collapsed])
+
+  useEffect(() => {
+    localStorage.setItem(MEETINGS_COLLAPSED_KEY, JSON.stringify(meetingsCollapsed))
+  }, [meetingsCollapsed])
 
   useEffect(() => {
     localStorage.setItem(BOTS_COLLAPSED_KEY, String(botsCollapsed))
@@ -839,6 +853,7 @@ export function Sidebar(): React.JSX.Element | null {
   const accountName = account ?? (plans.length ? 'Signed in' : 'Not signed in')
   // A search shows matching bots even in a collapsed section, as it does in a collapsed project.
   const botsOpen = Boolean(needle) || !botsCollapsed
+  const botsUnreadTotal = bots.reduce((sum, bot) => sum + (bot.unread ?? 0), 0)
 
   function renderProject(project: Project, projectChats: ChatSummary[]): React.JSX.Element {
     // Only a worktree whose parent project is not in the sidebar still shows as its own row.
@@ -847,9 +862,16 @@ export function Sidebar(): React.JSX.Element | null {
     const selected = activeProjectId != null && ownerOf[activeProjectId] === project.id
     const git = gitSummaries[project.id]
     const branch = git?.available ? (git.branch ?? 'HEAD') : null
-    const limit = showAll[project.id] || needle ? projectChats.length : VISIBLE_CHATS
-    const shown = projectChats.slice(0, limit)
-    const hidden = projectChats.length - shown.length
+    // A meeting's chat, opened by the Notetaker with the meeting's notes, lists under Meetings, newest meeting first.
+    const meetingChats = projectChats
+      .filter((chat) => chat.meeting)
+      .sort((a, b) => (b.meeting?.start ?? '').localeCompare(a.meeting?.start ?? ''))
+    const regularChats = projectChats.filter((chat) => !chat.meeting)
+    const limit = showAll[project.id] || needle ? regularChats.length : VISIBLE_CHATS
+    const shown = regularChats.slice(0, limit)
+    const hidden = regularChats.length - shown.length
+    // A search shows matching meetings even in a folded group, as it does in a collapsed project.
+    const meetingsOpen = needle ? true : !meetingsCollapsed[project.id]
     const nameBlurred = Boolean(blurred[project.id])
     return (
       <div key={project.id} className="mb-px">
@@ -954,7 +976,7 @@ export function Sidebar(): React.JSX.Element | null {
               </div>
             )}
             <div className="ml-[9px] border-l border-line pl-2">
-              {projectChats.length === 0 ? (
+              {regularChats.length === 0 ? (
                 <button
                   className="flex h-[30px] w-full items-center rounded-[7px] px-2 text-left text-[12.5px] text-faint hover:bg-hover hover:text-ink"
                   onClick={() => void createChat(project.id)}
@@ -978,6 +1000,29 @@ export function Sidebar(): React.JSX.Element | null {
                 >
                   Show {hidden} more
                 </button>
+              )}
+              {meetingChats.length > 0 && (
+                <div data-testid="project-meetings" className="mt-2">
+                  <button
+                    data-testid="project-meetings-toggle"
+                    className="flex h-[30px] w-full items-center gap-1.5 rounded-[7px] px-2 text-left text-ink-2 hover:bg-hover hover:text-ink"
+                    aria-expanded={meetingsOpen}
+                    title={meetingsOpen ? 'Collapse meetings' : 'Expand meetings'}
+                    onClick={() => setMeetingsCollapsed((current) => ({ ...current, [project.id]: !current[project.id] }))}
+                  >
+                    <Icon
+                      name="chevron"
+                      size={12}
+                      strokeWidth={1.6}
+                      className={`shrink-0 text-faint transition-transform ${meetingsOpen ? 'rotate-90' : ''}`}
+                    />
+                    <Icon name="folder" size={13} className="shrink-0 text-faint" />
+                    <span className="min-w-0 flex-1 truncate text-[12.5px]">Meetings</span>
+                    <span className="shrink-0 text-[11px] text-faint tabular-nums">{meetingChats.length}</span>
+                  </button>
+                  {meetingsOpen &&
+                    meetingChats.map((chat) => <ChatRow key={chat.id} chat={chat} project={project} worktreeBranch={null} />)}
+                </div>
               )}
             </div>
           </div>
@@ -1055,6 +1100,17 @@ export function Sidebar(): React.JSX.Element | null {
           addTestId="new-bot"
           open={botsOpen}
           onToggle={() => setBotsCollapsed((current) => !current)}
+          badge={
+            !botsOpen && botsUnreadTotal > 0 ? (
+              <span
+                data-testid="bots-unread"
+                className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-accent px-[5px] text-[11px] font-bold text-accent-ink tabular-nums"
+                title={`${botsUnreadTotal} new`}
+              >
+                {botsUnreadTotal}
+              </span>
+            ) : undefined
+          }
         />
         {!botsOpen ? null : bots.length === 0 ? (
           <div className="px-2 pb-1 text-[12px] text-faint">No bots yet.</div>

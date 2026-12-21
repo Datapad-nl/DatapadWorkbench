@@ -15,6 +15,7 @@ import type {
   Project
 } from '../shared/types'
 import { askOnce } from './askOnce'
+import { listBots, notetakerVaultPath } from './bots'
 import { buildOrientation, listIndexedFiles, syncIndex, type IndexedFile } from './codegraph'
 import {
   batches,
@@ -39,6 +40,10 @@ import { listProjects } from './store'
 import { writeFileAtomic } from './storeIo'
 
 export const VAULT_FOLDER = 'knowledge'
+/** The meeting notes and transcripts the Notetaker writes in a project's vault: neither generated nor read as notes. */
+export const MEETINGS_FOLDER = 'Meetings'
+/** The transcripts in the Notetaker's own vault, which grow with every caption of a meeting. */
+const TRANSCRIPTS_FOLDER = 'Transcripts'
 
 const IGNORE = new Set([
   '.git',
@@ -97,6 +102,7 @@ const projectWatchers = new Map<string, FSWatcher>()
 const projectWatchPaths = new Map<string, string>()
 const vaultWatchers = new Map<string, FSWatcher>()
 const pending = new Map<string, ReturnType<typeof setTimeout>>()
+/** The project, or the Notetaker bot, whose vault the knowledge pane shows. */
 let activeProjectId: string | null = null
 /** Summaries the model wrote since the last run, by project id. The next run stores them in the vault. */
 const freshSummaries = new Map<string, Map<string, StoredSummary>>()
@@ -224,7 +230,8 @@ function resolveLink(
   return null
 }
 
-async function listMarkdown(vault: string, rel = ''): Promise<string[]> {
+/** The Markdown files in `vault`, leaving out the top-level folder `skip`. */
+async function listMarkdown(vault: string, skip: string | null, rel = ''): Promise<string[]> {
   const dir = rel ? join(vault, rel) : vault
   let entries: Array<{ name: string; isDirectory: () => boolean; isFile: () => boolean }>
   try {
@@ -237,7 +244,8 @@ async function listMarkdown(vault: string, rel = ''): Promise<string[]> {
     if (entry.name.startsWith('.')) continue
     const child = rel ? `${rel}/${entry.name}` : entry.name
     if (entry.isDirectory()) {
-      files.push(...(await listMarkdown(vault, child)))
+      if (child === skip) continue
+      files.push(...(await listMarkdown(vault, skip, child)))
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
       files.push(posix(child))
     }
@@ -247,9 +255,22 @@ async function listMarkdown(vault: string, rel = ''): Promise<string[]> {
 
 async function readSnapshot(project: Project): Promise<KnowledgeSnapshot> {
   if (!project.path) return emptySnapshot(project.id, null, 'no-folder', null)
-  const vault = vaultPath(project.path)
-  if (!existsSync(vault)) return emptySnapshot(project.id, vault, 'error', 'Vault is missing')
-  const rels = (await listMarkdown(vault)).slice(0, MAX_NOTES)
+  return readVault(project.id, vaultPath(project.path), MEETINGS_FOLDER)
+}
+
+/**
+ * The Notetaker bot's own vault, by the bot's id: its meeting notes are what the pane shows, so nothing is generated
+ * in it and its Meetings/ is read. Null when `id` is no Notetaker's.
+ */
+async function notetakerVault(id: string): Promise<string | null> {
+  const bot = (await listBots()).find((item) => item.id === id && item.notetaker)
+  return bot ? notetakerVaultPath(bot.id) : null
+}
+
+/** The notes in `vault` and the links between them, as the pane shows them under `id`. */
+async function readVault(id: string, vault: string, skip: string | null): Promise<KnowledgeSnapshot> {
+  if (!existsSync(vault)) return emptySnapshot(id, vault, 'error', 'Vault is missing')
+  const rels = (await listMarkdown(vault, skip)).slice(0, MAX_NOTES)
   const nodes: KnowledgeNode[] = []
   const byPath = new Map<string, string>()
   const byTitle = new Map<string, string[]>()
@@ -300,7 +321,7 @@ async function readSnapshot(project: Project): Promise<KnowledgeSnapshot> {
   }
 
   return {
-    projectId: project.id,
+    projectId: id,
     path: vault,
     available: true,
     reason: 'ok',
@@ -1223,7 +1244,10 @@ async function maintainVaultNow(project: Project): Promise<KnowledgeSnapshot> {
 export async function getKnowledgeSnapshot(projectId: string): Promise<KnowledgeSnapshot> {
   const projects = await listProjects()
   const project = projects.find((item) => item.id === projectId)
-  if (!project) return emptySnapshot(projectId, null, 'error', 'Project not found')
+  if (!project) {
+    const vault = await notetakerVault(projectId)
+    return vault ? readVault(projectId, vault, null) : emptySnapshot(projectId, null, 'error', 'Project not found')
+  }
   if (!project.path) return emptySnapshot(project.id, null, 'no-folder', null)
   const vault = vaultPath(project.path)
   if (!existsSync(join(vault, 'Home.md'))) return maintainVault(project)
@@ -1233,15 +1257,22 @@ export async function getKnowledgeSnapshot(projectId: string): Promise<Knowledge
 export async function rebuildKnowledge(projectId: string): Promise<KnowledgeSnapshot> {
   const projects = await listProjects()
   const project = projects.find((item) => item.id === projectId)
-  if (!project) return emptySnapshot(projectId, null, 'error', 'Project not found')
+  // The Notetaker's vault is only read again: nothing is generated in it.
+  if (!project) return getKnowledgeSnapshot(projectId)
   return maintainVault(project)
 }
 
+/** The vault the pane shows under `id`: a project's, or the Notetaker's own. Null when there is none. */
+async function vaultOf(id: string): Promise<string | null> {
+  const project = (await listProjects()).find((item) => item.id === id)
+  if (project) return project.path ? vaultPath(project.path) : null
+  return notetakerVault(id)
+}
+
 export async function getKnowledgeNote(projectId: string, relPath: string): Promise<KnowledgeNote | null> {
-  const projects = await listProjects()
-  const project = projects.find((item) => item.id === projectId)
-  if (!project?.path) return null
-  const vault = resolve(vaultPath(project.path))
+  const found = await vaultOf(projectId)
+  if (!found) return null
+  const vault = resolve(found)
   const abs = resolve(vault, relPath)
   const prefix = vault.endsWith(sep) ? vault : vault + sep
   if (abs !== vault && !abs.startsWith(prefix)) return null
@@ -1273,7 +1304,7 @@ function runMacOpen(args: string[]): Promise<boolean> {
   })
 }
 
-async function registerObsidianVault(vault: string): Promise<void> {
+export async function registerObsidianVault(vault: string): Promise<void> {
   const configPath = obsidianConfigPath()
   type VaultsFile = {
     vaults?: Record<string, { path: string; ts: number; open?: boolean }>
@@ -1303,20 +1334,35 @@ async function registerObsidianVault(vault: string): Promise<void> {
 export async function openKnowledgeVault(projectId: string): Promise<boolean> {
   const projects = await listProjects()
   const project = projects.find((item) => item.id === projectId)
-  if (!project?.path) return false
+  if (!project) {
+    const vault = await notetakerVault(projectId)
+    if (!vault || !existsSync(vault)) return false
+    await openObsidianVault(vault)
+    return true
+  }
+  if (!project.path) return false
   const vault = vaultPath(project.path)
   if (!existsSync(join(vault, 'Home.md'))) await maintainVault(project)
+  await openObsidianVault(vault)
+  return true
+}
+
+/** Opens the vault in Obsidian, at its Home.md where the app cannot be started with the folder. */
+export async function openObsidianVault(vault: string): Promise<void> {
   await registerObsidianVault(vault)
-  if (process.platform === 'darwin' && (await runMacOpen(['-a', 'Obsidian', vault]))) return true
+  if (process.platform === 'darwin' && (await runMacOpen(['-a', 'Obsidian', vault]))) return
   const home = join(vault, 'Home.md')
   await shell.openExternal(`obsidian://open?path=${encodeURIComponent(home)}`)
-  return true
 }
 
 export async function revealKnowledgeVault(projectId: string): Promise<boolean> {
   const projects = await listProjects()
   const project = projects.find((item) => item.id === projectId)
-  if (!project?.path) return false
+  if (!project) {
+    const vault = await notetakerVault(projectId)
+    return vault !== null && existsSync(vault) && !(await shell.openPath(vault))
+  }
+  if (!project.path) return false
   const vault = vaultPath(project.path)
   if (!existsSync(vault)) await maintainVault(project)
   const error = await shell.openPath(vault)
@@ -1382,30 +1428,33 @@ function watchProjectRoot(project: Project): void {
   }
 }
 
-function watchVault(project: Project): void {
-  if (!project.path) return
-  const existing = vaultWatchers.get(project.id)
+/**
+ * Sends the vault's snapshot again when a note in it changes, while the pane shows it under `id`. A change under the
+ * top-level folder `quiet` is left out: a transcript there grows with every caption of a meeting.
+ */
+function watchVault(id: string, vault: string, quiet: string, read: () => Promise<KnowledgeSnapshot>): void {
+  const existing = vaultWatchers.get(id)
   if (existing) {
     existing.close()
-    vaultWatchers.delete(project.id)
+    vaultWatchers.delete(id)
   }
-  const vault = vaultPath(project.path)
   if (!existsSync(vault)) return
   try {
     const watcher = watch(vault, { persistent: false, recursive: true }, (_event, filename) => {
-      unlessOwn(project.id, vault, filename, () =>
-        schedule(`vault:${project.id}`, () => {
-          void readSnapshot(project).then((snapshot) => {
-            if (activeProjectId === project.id) emit(snapshot)
+      if (filename && posix(String(filename)).split('/')[0] === quiet) return
+      unlessOwn(id, vault, filename, () =>
+        schedule(`vault:${id}`, () => {
+          void read().then((snapshot) => {
+            if (activeProjectId === id) emit(snapshot)
           })
         })
       )
     })
     watcher.on('error', () => {
       watcher.close()
-      if (vaultWatchers.get(project.id) === watcher) vaultWatchers.delete(project.id)
+      if (vaultWatchers.get(id) === watcher) vaultWatchers.delete(id)
     })
-    vaultWatchers.set(project.id, watcher)
+    vaultWatchers.set(id, watcher)
   } catch {
     /* watch unavailable */
   }
@@ -1413,7 +1462,9 @@ function watchVault(project: Project): void {
 
 export async function syncKnowledgeWatchers(): Promise<void> {
   const projects = await listProjects()
-  const wanted = new Set(projects.map((project) => project.id))
+  // The Notetaker's vault watcher stays with the projects'.
+  const notetakers = (await listBots()).filter((bot) => bot.notetaker).map((bot) => bot.id)
+  const wanted = new Set([...projects.map((project) => project.id), ...notetakers])
   for (const [id, watcher] of projectWatchers) {
     if (wanted.has(id)) continue
     watcher.close()
@@ -1433,9 +1484,10 @@ export async function syncKnowledgeWatchers(): Promise<void> {
   for (const project of projects) {
     if (!project.path) continue
     watchProjectRoot(project)
+    const vault = vaultPath(project.path)
     void maintainVault(project).then(() => {
       // The active vault moves with its project's folder.
-      if (activeProjectId === project.id) watchVault(project)
+      if (activeProjectId === project.id) watchVault(project.id, vault, MEETINGS_FOLDER, () => readSnapshot(project))
     })
   }
 }
@@ -1447,13 +1499,22 @@ export async function setKnowledgeActiveProject(projectId: string | null): Promi
   if (!projectId) return
   const projects = await listProjects()
   const project = projects.find((item) => item.id === projectId)
-  if (!project?.path) return
+  if (!project) {
+    const vault = await notetakerVault(projectId)
+    if (!vault || activeProjectId !== projectId) return
+    const read = (): Promise<KnowledgeSnapshot> => readVault(projectId, vault, null)
+    watchVault(projectId, vault, TRANSCRIPTS_FOLDER, read)
+    const snapshot = await read()
+    if (activeProjectId === projectId) emit(snapshot)
+    return
+  }
+  if (!project.path) return
   if (!existsSync(vaultPath(project.path))) await maintainVault(project)
   // Opening the pane is when the model describes the modules that changed, so a run looks for them.
   else void maintainVault(project)
   // Another project became active while this one was loading.
   if (activeProjectId !== projectId) return
-  watchVault(project)
+  watchVault(project.id, vaultPath(project.path), MEETINGS_FOLDER, () => readSnapshot(project))
   const snapshot = await readSnapshot(project)
   if (activeProjectId === projectId) emit(snapshot)
 }

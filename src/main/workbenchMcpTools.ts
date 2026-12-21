@@ -370,6 +370,60 @@ export const BOT_RUN_TOOLS: McpTool[] = [
   }
 ]
 
+/** Only the Notetaker's own chats have this, while it is in a meeting and acts on the user's instructions there. */
+export const MEETING_TOOLS: McpTool[] = [
+  {
+    name: 'meeting_chat',
+    description:
+      'Post a message in the chat of the meeting you are in, where the user and everyone else in the meeting read it. Use it to answer an instruction the user gave you during the meeting. Plain text on one line, at most 1000 characters; no formatting or images. Links are allowed but arrive as plain text, not clickable.',
+    inputSchema: {
+      type: 'object',
+      properties: { text: { type: 'string', maxLength: 1000, description: 'The message, plain text' } },
+      required: ['text'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'meeting_picture',
+    description:
+      'Change the picture your camera shows in the meeting you are in, until this meeting ends; the next meeting starts with the picture from Settings again. Only when the user asks for it. Pass the full path of a PNG, JPEG or WebP image of at most 5 MB, inside your own folder or the folder of the project this meeting belongs to; a file anywhere else is refused. Without a path the picture from Settings is shown again. Say in the meeting chat what you did.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Full path of the image; leave out for the picture from Settings' } },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'meeting_share',
+    description:
+      'Share a file on your screen in the meeting you are in, for everyone to see. Only when the user asks for it. Pass the full path of a PDF, an image (PNG, JPEG, WebP), a Markdown file or an HTML file of at most 20 MB, inside your own folder or the folder of the project this meeting belongs to; a file anywhere else is refused. Only the file itself is shown: nothing is loaded from the internet or from other files, so an HTML or Markdown file must carry its images inline. Sharing another file while you share replaces what is shown; call it again with another page to move through a file. The share ends with meeting_stop_share, or when you leave. Say in the meeting chat what you shared.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Full path of the file' },
+        page: {
+          type: 'integer',
+          minimum: 1,
+          description: 'For a PDF, the page to show. For Markdown and HTML, how many screens down to start. Default 1'
+        }
+      },
+      required: ['path'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'meeting_stop_share',
+    description: 'Stop sharing your screen in the meeting you are in.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'meeting_leave',
+    description:
+      'Leave the meeting you are in now, when the user tells you to; its notes are written afterwards as usual. Post your confirmation in the meeting chat first, then call this as the last thing: after it there is no meeting chat.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  }
+]
+
 WORKBENCH_TOOLS.push(
   {
     name: 'schedule_task',
@@ -398,6 +452,23 @@ WORKBENCH_TOOLS.push(
       type: 'object',
       properties: { chat: { type: 'string', description: 'Chat id or title' } },
       required: ['chat'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'join_meeting',
+    description:
+      "Send the user's Notetaker into a Teams meeting now, by its join link, when the user asks for it, for a meeting that is not on their calendar. It joins as a guest, records and transcribes the meeting, and writes the notes afterwards, as for a meeting from the calendar. It leaves when the meeting ends or the user leaves. Only a Teams link works. Refused when the Notetaker is off in Settings or already in a meeting.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        link: { type: 'string', description: 'The join link of the Teams meeting, as the user gave it' },
+        project: {
+          type: 'string',
+          description: "Name or id of the project whose Meetings folder gets the notes; leave out for the Notetaker's own vault"
+        }
+      },
+      required: ['link'],
       additionalProperties: false
     }
   },

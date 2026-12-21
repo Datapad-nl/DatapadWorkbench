@@ -10,6 +10,7 @@ import {
   type LayoutNode,
   type Projected
 } from '../graphLayout'
+import { useBots } from '../bots'
 import { linkNotes } from '../noteLinks'
 import { useWorkspace } from '../workspace'
 import { Markdown } from './Markdown'
@@ -633,7 +634,8 @@ function NoteOverlay({
 export function GraphPane(): React.JSX.Element {
   const {
     projects,
-    activeProjectId,
+    activeProjectId: projectId,
+    activeBotId,
     showKnowledge,
     showGit,
     showBrowser,
@@ -641,6 +643,11 @@ export function GraphPane(): React.JSX.Element {
     setShowKnowledge,
     swapRightPanes
   } = useWorkspace()
+  const { bots } = useBots()
+  // On the Notetaker's page the pane shows its own vault of meeting notes, which nothing generates. The vault goes by the
+  // bot's id then.
+  const notetaker = bots.find((bot) => bot.id === activeBotId && bot.notetaker) ?? null
+  const activeProjectId = notetaker?.id ?? projectId
   const [snapshot, setSnapshot] = useState<KnowledgeSnapshot>(empty)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [note, setNote] = useState<{ title: string; body: string } | null>(null)
@@ -747,7 +754,7 @@ export function GraphPane(): React.JSX.Element {
               {error ??
                 (snapshot.available && !loading
                   ? `${snapshot.nodes.length} notes · ${snapshot.edges.length} links`
-                  : project?.name ?? 'No project')}
+                  : notetaker?.name ?? project?.name ?? 'No project')}
             </p>
           </div>
           <div className="no-drag flex shrink-0 items-center gap-1">
@@ -760,13 +767,15 @@ export function GraphPane(): React.JSX.Element {
             >
               Obsidian
             </button>
-            <IconButton
-              icon="retry"
-              label={busy ? 'Updating…' : 'Rebuild'}
-              onClick={() => void rebuild()}
-              disabled={!activeProjectId || busy}
-              className={busy ? 'animate-spin' : ''}
-            />
+            {!notetaker && (
+              <IconButton
+                icon="retry"
+                label={busy ? 'Updating…' : 'Rebuild'}
+                onClick={() => void rebuild()}
+                disabled={!activeProjectId || busy}
+                className={busy ? 'animate-spin' : ''}
+              />
+            )}
             <IconButton icon="close" label="Close Knowledge" onClick={() => setShowKnowledge(false)} />
           </div>
         </div>

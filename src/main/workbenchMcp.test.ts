@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 const fake = vi.hoisted(() => ({
   calls: [] as Array<[string, unknown]>,
   delegateDone: false,
+  inMeeting: false,
   chat: { botId: undefined as string | undefined, projectId: 'p', replyTo: undefined as string | undefined }
 }))
 vi.mock('./store', () => ({
@@ -37,6 +38,32 @@ vi.mock('./chatTools', () => ({
   listUserProjects: async (from: unknown) => {
     fake.calls.push(['projects', from])
     return { projects: [] }
+  },
+  offersMeetingChat: async () => fake.inMeeting,
+  offersJoinMeeting: async (chat: { botId?: string }) => chat.botId !== 'notetaker',
+  joinMeetingFromChat: async (input: unknown) => {
+    fake.calls.push(['join_meeting', input])
+    return { text: 'The Notetaker is joining the meeting now.' }
+  },
+  meetingChatFromBot: async (input: unknown) => {
+    fake.calls.push(['meeting_chat', input])
+    return { sent: true }
+  },
+  meetingPictureFromBot: async (input: unknown) => {
+    fake.calls.push(['meeting_picture', input])
+    return { picture: 'settings' }
+  },
+  meetingShareFromBot: async (input: unknown) => {
+    fake.calls.push(['meeting_share', input])
+    return { sharing: '/v/plan.pdf' }
+  },
+  meetingStopShareFromBot: async (input: unknown) => {
+    fake.calls.push(['meeting_stop_share', input])
+    return { sharing: false }
+  },
+  meetingLeaveFromBot: async (input: unknown) => {
+    fake.calls.push(['meeting_leave', input])
+    return { leaving: true }
   },
   readProjectChat: async (input: unknown) => {
     fake.calls.push(['read', input])
@@ -73,6 +100,7 @@ afterAll(() => server.close())
 beforeEach(() => {
   fake.calls.length = 0
   fake.delegateDone = false
+  fake.inMeeting = false
   fake.chat = { botId: undefined, projectId: 'p', replyTo: undefined }
 })
 
@@ -125,6 +153,104 @@ describe('Workbench MCP over HTTP', () => {
     expect(await names()).not.toContain('notify')
     fake.chat = { botId: 'scout', projectId: '', replyTo: undefined }
     expect(await names()).toEqual(expect.arrayContaining(['notify', 'follow_up', 'request_secret']))
+  })
+
+  it("lists meeting_chat only in a bot's own chat that is offered it, and hands the call on", async () => {
+    const names = async (): Promise<string[]> => {
+      const list = (await (await post('workbench', { jsonrpc: '2.0', id: 30, method: 'tools/list' })).json()) as {
+        result: { tools: Array<{ name: string }> }
+      }
+      return list.result.tools.map((tool) => tool.name)
+    }
+    fake.chat = { botId: 'notetaker', projectId: '', replyTo: undefined }
+    expect(await names()).not.toContain('meeting_chat')
+    fake.inMeeting = true
+    expect(await names()).toContain('meeting_chat')
+    fake.chat = { botId: 'notetaker', projectId: 'p', replyTo: undefined }
+    expect(await names()).not.toContain('meeting_chat')
+    fake.chat = { botId: undefined, projectId: 'p', replyTo: undefined }
+    expect(await names()).not.toContain('meeting_chat')
+
+    const call = await post('workbench', {
+      jsonrpc: '2.0',
+      id: 31,
+      method: 'tools/call',
+      params: { name: 'meeting_chat', arguments: { text: 'Done.' } }
+    })
+    await events(call)
+    expect(fake.calls).toEqual([['meeting_chat', { text: 'Done.', from: 'chat-1' }]])
+  })
+
+  it('lists the picture, share and leave tools exactly where meeting_chat is, and hands their calls on', async () => {
+    const SCREEN = ['meeting_picture', 'meeting_share', 'meeting_stop_share', 'meeting_leave']
+    const names = async (): Promise<string[]> => {
+      const list = (await (await post('workbench', { jsonrpc: '2.0', id: 32, method: 'tools/list' })).json()) as {
+        result: { tools: Array<{ name: string }> }
+      }
+      return list.result.tools.map((tool) => tool.name)
+    }
+    const chats = [
+      { botId: 'notetaker', projectId: '', replyTo: undefined },
+      { botId: 'notetaker', projectId: 'p', replyTo: undefined },
+      { botId: undefined, projectId: 'p', replyTo: undefined }
+    ]
+    for (const inMeeting of [false, true]) {
+      fake.inMeeting = inMeeting
+      for (const chat of chats) {
+        fake.chat = chat
+        const listed = await names()
+        const withChat = listed.includes('meeting_chat')
+        expect(withChat).toBe(inMeeting && chat === chats[0])
+        for (const tool of SCREEN) expect(listed.includes(tool)).toBe(withChat)
+      }
+    }
+
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['meeting_picture', { path: '/v/logo.png' }],
+      ['meeting_share', { path: '/v/plan.pdf', page: 2 }],
+      ['meeting_stop_share', {}],
+      ['meeting_leave', {}]
+    ]
+    for (const [name, args] of calls) {
+      await events(await post('workbench', { jsonrpc: '2.0', id: 33, method: 'tools/call', params: { name, arguments: args } }))
+    }
+    expect(fake.calls).toEqual(calls.map(([name, args]) => [name, { ...args, from: 'chat-1' }]))
+  })
+
+  it("lists join_meeting in every chat but the Notetaker's own, and answers its call as text", async () => {
+    const names = async (): Promise<string[]> => {
+      const list = (await (await post('workbench', { jsonrpc: '2.0', id: 34, method: 'tools/list' })).json()) as {
+        result: { tools: Array<{ name: string }> }
+      }
+      return list.result.tools.map((tool) => tool.name)
+    }
+    for (const chat of [
+      { botId: undefined, projectId: 'p', replyTo: undefined },
+      { botId: 'scout', projectId: '', replyTo: undefined },
+      { botId: 'scout', projectId: 'p', replyTo: 'project-chat' }
+    ]) {
+      fake.chat = chat
+      expect(await names()).toContain('join_meeting')
+    }
+    for (const inMeeting of [false, true]) {
+      fake.inMeeting = inMeeting
+      for (const projectId of ['', 'p']) {
+        fake.chat = { botId: 'notetaker', projectId, replyTo: undefined }
+        expect(await names()).not.toContain('join_meeting')
+      }
+    }
+
+    fake.chat = { botId: undefined, projectId: 'p', replyTo: undefined }
+    const call = await post('workbench', {
+      jsonrpc: '2.0',
+      id: 35,
+      method: 'tools/call',
+      params: { name: 'join_meeting', arguments: { link: 'https://teams.live.com/meet/1', project: 'Website' } }
+    })
+    expect(await events(call)).toEqual([
+      { jsonrpc: '2.0', id: 35, result: { content: [{ type: 'text', text: 'The Notetaker is joining the meeting now.' }] } }
+    ])
+    expect(fake.calls).toEqual([['join_meeting', { link: 'https://teams.live.com/meet/1', project: 'Website', from: 'chat-1' }]])
   })
 
   it("lists list_projects only in a bot's own chats, and passes project on to list_chats", async () => {

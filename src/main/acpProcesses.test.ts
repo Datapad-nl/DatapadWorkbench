@@ -28,7 +28,16 @@ const fake = vi.hoisted(() => ({
   /** The bot of each chat, by chat id. */
   bots: {} as Record<
     string,
-    { id?: string; agent: string; model: string; effort: string; conciseReplies?: boolean; allowedTools?: string[]; mcpServers?: string[] }
+    {
+      id?: string
+      agent: string
+      model: string
+      effort: string
+      conciseReplies?: boolean
+      allowedTools?: string[]
+      mcpServers?: string[]
+      notetaker?: boolean
+    }
   >,
   /** The MCP servers in Settings. */
   mcp: {} as Record<string, unknown>,
@@ -141,6 +150,7 @@ vi.mock('./checkpoints', async (importOriginal) => ({
 vi.mock('./bots', () => ({
   botMemoryFolder: (botId: string) => `/bots/${botId}/memory`,
   botDocumentsFolder: (botId: string) => `/bots/${botId}/documents`,
+  notetakerVaultPath: (botId: string) => `/bots/${botId}/vault`,
   sharedMemoryFolder: () => '/workbench/memory'
 }))
 vi.mock('./sessions', () => ({ readGrokPlan: () => null }))
@@ -221,6 +231,7 @@ import {
 } from './acp'
 import { SHORT_REPLIES_RULE } from '../shared/replyStyle'
 import { bindPermissionSession, cancelAllPermissions, pendingPermissionRequests } from './permissions'
+import { endBotRun, startBotRun } from './botRuns'
 
 afterEach(() => {
   cancelAllPermissions()
@@ -424,8 +435,15 @@ describe('agent processes for bots', () => {
       _meta: { claudeCode: { toolName: 'mcp__drive__upload' } }
     })
 
+    // The Notetaker's tools in a meeting, each as the tool of its own run that meeting_chat is.
+    const MEETING = ['meeting_chat', 'meeting_picture', 'meeting_share', 'meeting_stop_share', 'meeting_leave']
+    for (const [index, tool] of MEETING.entries()) {
+      ask(917 + index, { toolCallId: `m${7 + index}`, title: tool, kind: 'other', _meta: { claudeCode: { toolName: `mcp__workbench__${tool}` } } })
+    }
+
     await vi.waitFor(() => expect(pendingPermissionRequests()).toHaveLength(4))
-    expect(own.replies.map((reply) => (reply as { id: number }).id).sort()).toEqual([911, 912])
+    await vi.waitFor(() => expect(own.replies).toHaveLength(7))
+    expect(own.replies.map((reply) => (reply as { id: number }).id).sort()).toEqual([911, 912, 917, 918, 919, 920, 921])
     expect(pendingPermissionRequests().map((request) => request.title)).toEqual(
       expect.arrayContaining(['escape', 'relative', 'move out', 'upload'].map((title) => expect.stringContaining(title)))
     )
@@ -474,6 +492,97 @@ describe('agent processes for bots', () => {
         )
       )
     )
+  })
+
+  it('lets the notetaker read and write its vault without asking, and asks outside it and for other bots', async () => {
+    fake.bots['chat-n'] = { id: 'bn', agent: 'grok', model: '', effort: '', allowedTools: [], notetaker: true }
+    fake.bots['chat-o'] = { id: 'bo', agent: 'grok', model: '', effort: '', allowedTools: [] }
+    const notetakerSession = await newSession('/project', null, 'grok', 'chat-n', BOT)
+    bindPermissionSession(notetakerSession, 'chat-n', 'ask')
+    const otherSession = await newSession('/project', null, 'grok', 'chat-o', BOT)
+    bindPermissionSession(otherSession, 'chat-o', 'ask')
+    const [own] = fake.procs
+    const options = [
+      { optionId: 'yes', kind: 'allow_once', name: 'Allow' },
+      { optionId: 'no', kind: 'reject_once', name: 'Reject' }
+    ]
+    const ask = (id: number, sessionId: string, toolCall: Record<string, unknown>): void => {
+      own.stdout.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id, method: 'session/request_permission', params: { sessionId, options, toolCall } })}\n`
+      )
+    }
+    const vault = '/bots/bn/vault'
+    ask(981, notetakerSession, { toolCallId: 'n1', title: 'read transcript', kind: 'read', locations: [{ path: `${vault}/Transcripts/a.md` }] })
+    ask(982, notetakerSession, { toolCallId: 'n2', title: 'write note', kind: 'write', locations: [{ path: `${vault}/Meetings/a.md` }] })
+    ask(983, notetakerSession, { toolCallId: 'n3', title: 'edit note', kind: 'edit', locations: [{ path: `${vault}/Meetings/a.md` }] })
+    ask(984, notetakerSession, { toolCallId: 'n4', title: 'escape', kind: 'edit', locations: [{ path: `${vault}/../skills/x/SKILL.md` }] })
+    ask(985, notetakerSession, { toolCallId: 'n5', title: 'outside', kind: 'write', locations: [{ path: '/Users/me/notes.md' }] })
+    ask(986, notetakerSession, { toolCallId: 'n6', title: 'look-alike', kind: 'write', locations: [{ path: '/bots/bn/vault-old/a.md' }] })
+    ask(987, notetakerSession, { toolCallId: 'n7', title: 'delete note', kind: 'delete', locations: [{ path: `${vault}/Meetings/a.md` }] })
+    ask(988, otherSession, { toolCallId: 'n8', title: 'other bot', kind: 'write', locations: [{ path: '/bots/bo/vault/Meetings/a.md' }] })
+
+    await vi.waitFor(() => expect(pendingPermissionRequests()).toHaveLength(5))
+    expect(own.replies.map((reply) => (reply as { id: number }).id).sort()).toEqual([981, 982, 983])
+    expect(pendingPermissionRequests().map((request) => request.title)).toEqual(
+      expect.arrayContaining(
+        ['escape', 'outside', 'look-alike', 'delete note', 'other bot'].map((title) => expect.stringContaining(title))
+      )
+    )
+  })
+
+  it("lets only the Notetaker's notes run write in exactly that project's Meetings/ folder", async () => {
+    fake.bots['chat-n'] = { id: 'bn', agent: 'grok', model: '', effort: '', allowedTools: [], notetaker: true }
+    fake.bots['chat-l'] = { id: 'bn', agent: 'grok', model: '', effort: '', allowedTools: [], notetaker: true }
+    fake.bots['chat-o'] = { id: 'bo', agent: 'grok', model: '', effort: '', allowedTools: [] }
+    const meetings = '/work/atlas/knowledge/Meetings'
+    const notesRun = startBotRun('chat-n', { botId: 'bn', kind: 'schedule', folder: { path: meetings, write: true } })
+    const liveRun = startBotRun('chat-l', { botId: 'bn', kind: 'schedule', folder: { path: `${meetings}/Transcripts`, write: false } })
+    const otherRun = startBotRun('chat-o', { botId: 'bo', kind: 'schedule', folder: { path: meetings, write: true } })
+    const sessions: Record<string, string> = {}
+    for (const chatId of ['chat-n', 'chat-l', 'chat-o']) {
+      sessions[chatId] = await newSession('/project', null, 'grok', chatId, BOT)
+      bindPermissionSession(sessions[chatId], chatId, 'ask')
+    }
+    const [own] = fake.procs
+    const options = [
+      { optionId: 'yes', kind: 'allow_once', name: 'Allow' },
+      { optionId: 'no', kind: 'reject_once', name: 'Reject' }
+    ]
+    const ask = (id: number, chatId: string, title: string, kind: string, path: string): void => {
+      const toolCall = { toolCallId: `g${id}`, title, kind, locations: [{ path }] }
+      own.stdout.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id, method: 'session/request_permission', params: { sessionId: sessions[chatId], options, toolCall } })}\n`
+      )
+    }
+    try {
+      ask(991, 'chat-n', 'write note', 'write', `${meetings}/2026-12-15 Sync.md`)
+      ask(992, 'chat-n', 'read transcript', 'read', `${meetings}/Transcripts/2026-12-15 Sync.md`)
+      ask(993, 'chat-n', 'edit note', 'edit', `${meetings}/2026-12-15 Sync.md`)
+      ask(994, 'chat-n', 'sibling', 'write', '/work/atlas/knowledge/generated/a.md')
+      ask(995, 'chat-n', 'other project', 'write', '/work/other/knowledge/Meetings/a.md')
+      ask(996, 'chat-n', 'project file', 'edit', '/work/atlas/src/index.ts')
+      ask(997, 'chat-n', 'delete note', 'delete', `${meetings}/2026-12-15 Sync.md`)
+      ask(998, 'chat-l', 'live read', 'read', `${meetings}/Transcripts/2026-12-15 Sync.md`)
+      ask(999, 'chat-l', 'live write', 'write', `${meetings}/Transcripts/2026-12-15 Sync.md`)
+      ask(1000, 'chat-o', 'not the notetaker', 'write', `${meetings}/a.md`)
+
+      await vi.waitFor(() => expect(pendingPermissionRequests()).toHaveLength(6))
+      expect(own.replies.map((reply) => (reply as { id: number }).id).sort()).toEqual([991, 992, 993, 998])
+      expect(pendingPermissionRequests().map((request) => request.title)).toEqual(
+        expect.arrayContaining(
+          ['sibling', 'other project', 'project file', 'delete note', 'live write', 'not the notetaker'].map((title) =>
+            expect.stringContaining(title)
+          )
+        )
+      )
+    } finally {
+      endBotRun('chat-n', notesRun)
+      endBotRun('chat-l', liveRun)
+      endBotRun('chat-o', otherRun)
+    }
+    // Once the run is over, the folder is the user's again.
+    ask(1001, 'chat-n', 'after the run', 'write', `${meetings}/2026-12-15 Sync.md`)
+    await vi.waitFor(() => expect(pendingPermissionRequests()).toHaveLength(7))
   })
 
   it('lets a bot read the shared memory without asking, and asks before it writes there, in any mode', async () => {

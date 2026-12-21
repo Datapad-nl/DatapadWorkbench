@@ -35,6 +35,8 @@ export type Bot = {
   unread?: number
   /** The built-in chief of staff: it alone has a heartbeat, and hands the other bots their due work. Exactly one bot is. */
   chief?: boolean
+  /** The built-in meeting notetaker: it keeps the meeting notes in the Obsidian vault in its folder. At most one bot is. */
+  notetaker?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -286,6 +288,17 @@ export type Chat = {
   unattended?: UnattendedRun | null
   /** A GitHub pull request linked to this chat (`link_pr`). */
   pr?: ChatPullRequest | null
+  /** The chat of a meeting's notes in its project, listed under Meetings. */
+  meeting?: ChatMeeting
+}
+
+export type ChatMeeting = {
+  /** The notetaker's meeting id: one chat per meeting occurrence, with its start. */
+  id: string
+  /** Its scheduled start, an ISO string, by which the list is ordered; a moved meeting is a new occurrence. */
+  start: string
+  /** The meeting note's full path. */
+  note: string
 }
 
 export type ChatPullRequest = {

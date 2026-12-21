@@ -4,6 +4,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { BackgroundTask, BackgroundTasksFeed } from '../shared/backgroundTasks'
 import type { BuiltinAgent, BuiltinAgentsFeed } from '../shared/builtinAgents'
 import type { TelegramStatus } from '../shared/channels'
+import type { CalendarProvider, NotetakerStatus } from '../shared/notetaker'
 import type { McpServers } from '../shared/mcp'
 import type { RegistrySearchResult } from '../shared/mcpRegistry'
 import type { ThemeFile, ThemeSummary } from '../shared/theme'
@@ -263,6 +264,41 @@ const api = {
       ipcRenderer.on('channels:event', wrapped)
       return () => {
         ipcRenderer.removeListener('channels:event', wrapped)
+      }
+    }
+  },
+  notetaker: {
+    get: (): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:get'),
+    /** The client secret goes to the main process here and never comes back. Empty keeps the saved one. */
+    saveAccount: (
+      provider: CalendarProvider,
+      input: { clientId: string; tenantId?: string; clientSecret?: string }
+    ): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:saveAccount', provider, input),
+    /** Settles once the browser sign-in is done or failed. */
+    connect: (provider: CalendarProvider): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:connect', provider),
+    disconnect: (provider: CalendarProvider): Promise<NotetakerStatus> =>
+      ipcRenderer.invoke('notetaker:disconnect', provider),
+    setEnabled: (enabled: boolean): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:setEnabled', enabled),
+    setDisplayName: (name: string): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:setDisplayName', name),
+    setActing: (on: boolean): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:setActing', on),
+    setCallWords: (words: string[]): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:setCallWords', words),
+    setSkip: (id: string, skip: boolean): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:setSkip', id, skip),
+    /** Null for the Notetaker's own vault. */
+    setProject: (id: string, projectId: string | null): Promise<NotetakerStatus> =>
+      ipcRenderer.invoke('notetaker:setProject', id, projectId),
+    /** Sends the bot into the Teams meeting of `link` now; null for the Notetaker's own vault. Rejects with why not. */
+    joinNow: (link: string, projectId: string | null): Promise<NotetakerStatus> =>
+      ipcRenderer.invoke('notetaker:joinNow', link, projectId),
+    setTranscriptsInGit: (on: boolean): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:setTranscriptsInGit', on),
+    sync: (): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:sync'),
+    /** Picks the image in the main process's file dialog; a cancel changes nothing. */
+    pickPicture: (): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:pickPicture'),
+    removePicture: (): Promise<NotetakerStatus> => ipcRenderer.invoke('notetaker:removePicture'),
+    onEvent: (listener: (status: NotetakerStatus) => void) => {
+      const wrapped = (_event: unknown, payload: NotetakerStatus): void => listener(payload)
+      ipcRenderer.on('notetaker:event', wrapped)
+      return () => {
+        ipcRenderer.removeListener('notetaker:event', wrapped)
       }
     }
   },

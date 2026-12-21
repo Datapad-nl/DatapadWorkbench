@@ -10,7 +10,7 @@ import type {
   FileMention,
   Project,
 } from "../shared/types";
-import { join } from "path";
+import { join, relative, sep } from "path";
 import { runningAdmitted, type BuiltinAgent } from "../shared/builtinAgents";
 import {
   CONDUCTOR_EDIT_REFUSED,
@@ -36,9 +36,11 @@ import {
   setBotChat,
 } from "./bots";
 import { hasOpenItems, promptForHeartbeat } from "./botPrompt";
-import { endBotRun, startBotRun } from "./botRuns";
+import { botRun as runningBotRun, endBotRun, startBotRun } from "./botRuns";
 import { addChatWorktree, dropWorktreeIfUnchanged } from "./git";
+import { meetingChat, meetingChatText, meetingLeave, meetingScreen, type MeetingScreen } from "./meetingInstructions";
 import { id, now } from "./ids";
+import { joinMeetingNow } from "./notetaker";
 import { setRunShownIn } from "./permissions";
 import {
   createChat,
@@ -443,6 +445,11 @@ export async function listUserProjects(from: unknown): Promise<unknown> {
 async function projectFor(caller: Chat, value: unknown): Promise<Project | null> {
   if (value === undefined || value === null) return null;
   if (!isBotsOwn(caller)) throw new Error("Only a bot's own chat can pass project.");
+  return namedProject(value);
+}
+
+/** One of the user's projects, by name or id. */
+async function namedProject(value: unknown): Promise<Project> {
   const wanted = typeof value === "string" ? value.trim() : "";
   if (!wanted) throw new Error("Pass the name or id of a project.");
   const projects = await listProjects();
@@ -971,6 +978,11 @@ export async function ensureChief(): Promise<void> {
   await scheduleHeartbeat(bot);
 }
 
+/** A bot the app made by itself, for the window's list of bots. */
+export function emitBot(bot: Bot): void {
+  emit?.({ type: "bot", bot });
+}
+
 /** The chief's Heartbeat setting: off stops its heartbeat, and its chat stays; on makes one when there is none. */
 export async function setHeartbeat(botId: string, on: boolean): Promise<void> {
   const bot = await getBot(botId);
@@ -1048,7 +1060,7 @@ function runSource(title: string): string {
  * The bot tells the user something: a message from the bot in its own chat, with a toast, a notice
  * and one more unread. `inChat`: the text is already in `from`, which may be the bot's own chat.
  */
-async function tellFromBot(
+export async function tellFromBot(
   botId: string,
   from: Pick<Chat, "id" | "title">,
   content: string,
@@ -1082,8 +1094,104 @@ export async function notifyFromBot(input: {
   }
   const message = optionalText(input.message);
   if (!message) throw new Error("Pass the message for the user.");
-  await tellFromBot(caller.botId, caller, message);
+  const taken = runningBotRun(caller.id)?.notify;
+  if (taken) taken(message);
+  else await tellFromBot(caller.botId, caller, message);
   return { sent: true };
+}
+
+/** Whether a chat is offered `meeting_chat`: one of the Notetaker's own, while it acts on instructions in a meeting. */
+export async function offersMeetingChat(chat: Pick<Chat, "botId" | "projectId" | "replyTo">): Promise<boolean> {
+  if (!meetingChat() || !isBotsOwn(chat)) return false;
+  return Boolean((await getBot(chat.botId).catch(() => null))?.notetaker);
+}
+
+/** `meeting_chat`: the Notetaker posts plain text in the chat of the meeting it is in. */
+export async function meetingChatFromBot(input: { from?: unknown; text?: unknown }): Promise<unknown> {
+  const caller = await callerChat(input.from);
+  if (!isBotsOwn(caller) || !(await getBot(caller.botId)).notetaker) {
+    throw new Error("meeting_chat is for the Notetaker's own chats.");
+  }
+  const say = meetingChat();
+  if (!say) throw new Error("No meeting is running where you act on the user's instructions, so there is no meeting chat.");
+  await say(meetingChatText(input.text));
+  return { sent: true };
+}
+
+/** The picture and screen of the Notetaker in the meeting it is in, for the tool `tool` of one of its own chats. */
+async function screenForBot(tool: string, from: unknown): Promise<MeetingScreen> {
+  const caller = await callerChat(from);
+  if (!isBotsOwn(caller) || !(await getBot(caller.botId)).notetaker) {
+    throw new Error(`${tool} is for the Notetaker's own chats.`);
+  }
+  const screen = meetingScreen();
+  if (!screen) throw new Error("No meeting is running where you act on the user's instructions, so there is nothing to show it in.");
+  return screen;
+}
+
+/** `meeting_picture`: another picture on the Notetaker's camera until the meeting ends; no path, the one from Settings. */
+export async function meetingPictureFromBot(input: { from?: unknown; path?: unknown }): Promise<unknown> {
+  const screen = await screenForBot("meeting_picture", input.from);
+  const path = optionalText(input.path) ?? null;
+  await screen.setPicture(path);
+  return { picture: path ?? "settings" };
+}
+
+/** `meeting_share`: the Notetaker shares a file on its screen in the meeting, in place of what it shared. */
+export async function meetingShareFromBot(input: { from?: unknown; path?: unknown; page?: unknown }): Promise<unknown> {
+  const screen = await screenForBot("meeting_share", input.from);
+  const path = optionalText(input.path);
+  if (!path) throw new Error("Pass the full path of the file to share.");
+  if (input.page !== undefined && (typeof input.page !== "number" || !Number.isInteger(input.page) || input.page < 1)) {
+    throw new Error("page is a whole number, 1 or higher.");
+  }
+  await screen.share(path, input.page);
+  return { sharing: path };
+}
+
+/** `meeting_stop_share`: the Notetaker stops sharing its screen. */
+export async function meetingStopShareFromBot(input: { from?: unknown }): Promise<unknown> {
+  await (await screenForBot("meeting_stop_share", input.from)).stopShare();
+  return { sharing: false };
+}
+
+/**
+ * `meeting_leave`: the Notetaker leaves the meeting, and its notes are written as after any meeting. The leave is
+ * started, not waited for: the instruction run that calls this goes on, and leaving waits for no instruction run.
+ */
+export async function meetingLeaveFromBot(input: { from?: unknown }): Promise<unknown> {
+  const caller = await callerChat(input.from);
+  if (!isBotsOwn(caller) || !(await getBot(caller.botId)).notetaker) {
+    throw new Error("meeting_leave is for the Notetaker's own chats.");
+  }
+  const leave = meetingLeave();
+  if (!leave) throw new Error("No meeting is running where you act on the user's instructions, so there is nothing to leave.");
+  leave();
+  return { leaving: true };
+}
+
+/**
+ * Whether a chat is offered `join_meeting`: any chat but the Notetaker's own, whose runs read meeting transcripts,
+ * which are not the user speaking.
+ */
+export async function offersJoinMeeting(chat: Pick<Chat, "botId">): Promise<boolean> {
+  if (!chat.botId) return true;
+  const bot = await getBot(chat.botId).catch(() => null);
+  return Boolean(bot && !bot.notetaker);
+}
+
+/** `join_meeting`: the Notetaker joins a Teams meeting that is on no calendar now, by its join link, for the user. */
+export async function joinMeetingFromChat(input: { from?: unknown; link?: unknown; project?: unknown }): Promise<{ text: string }> {
+  const caller = await callerChat(input.from);
+  if (!(await offersJoinMeeting(caller))) throw new Error("join_meeting is not for the Notetaker's own chats.");
+  const link = optionalText(input.link);
+  if (!link) throw new Error("Pass the join link of the Teams meeting.");
+  const project = input.project === undefined || input.project === null ? null : await namedProject(input.project);
+  await joinMeetingNow({ link, projectId: project?.id ?? null });
+  const notes = project ? `the Meetings folder of ${project.name}` : "the Notetaker's own vault";
+  return {
+    text: `The Notetaker is joining the meeting now. It leaves when the meeting ends or the user leaves, and writes the notes in ${notes}.`,
+  };
 }
 
 const MAX_FOLLOW_UP_MINUTES = 366 * 24 * 60;
@@ -1126,14 +1234,17 @@ export async function cancelFollowUp(chatId: string): Promise<Chat> {
   return chat;
 }
 
-/** The run that started at `startedAt` is over: nothing is left to recover at the next start. */
-async function finishUnattended(chatId: string, startedAt: string): Promise<void> {
+/**
+ * The run that started at `startedAt` is over: nothing is left to recover at the next start. Its session is let
+ * go unless `release` is false, for a next run in the same chat; then the idle sweep closes it.
+ */
+async function finishUnattended(chatId: string, startedAt: string, release = true): Promise<void> {
   const chat = await mutateChat(chatId, (latest) => {
     // A later run in this chat has marked it since; that one is still going.
     if (latest.unattended?.startedAt === startedAt) latest.unattended = null;
   }).catch(() => null);
   if (chat) emitChat(chat);
-  void releaseRunSession(chatId);
+  if (release) void releaseRunSession(chatId);
 }
 
 /**
@@ -1148,6 +1259,87 @@ async function releaseRunSession(chatId: string): Promise<void> {
 /** The session a chat leaves behind is let go, unless the chat is back in it. */
 function closeLeftSession(sessionId: string | null | undefined, current: string | null | undefined): void {
   if (sessionId && sessionId !== current) void closeSession(sessionId).catch(() => {});
+}
+
+/**
+ * A bot's unattended run of `prompt` in a new chat of its own, outside any project, as a scheduled run goes: the
+ * bot tells the user with notify. Resolves once the run is done. A run that fails is written in its chat, added to
+ * the bot's problems and told from the bot, and then rejects. `folder` is one more folder the Notetaker may use in
+ * this run without asking; `onNotify` takes what it says with notify instead of the bot's chat.
+ *
+ * `resume` makes runs that go on in one chat: the id of the chat an earlier run gave, to run in again while it is
+ * still there, or null to start one. Such a chat keeps its session live for its next run, until the idle sweep
+ * closes it. Resolves with the chat's id.
+ */
+export async function runBotTask(
+  botId: string,
+  title: string,
+  prompt: string,
+  options: {
+    folder?: { path: string; write: boolean };
+    onNotify?: (message: string) => void;
+    resume?: string | null;
+  } = {},
+): Promise<string> {
+  const bot = await getBot(botId);
+  const earlier = options.resume ? await getChat(options.resume).catch(() => null) : null;
+  const created =
+    (earlier?.botId === bot.id ? earlier : null) ?? (await createChat("", { botId: bot.id, title, agent: bot.agent }));
+  const startedAt = new Date().toISOString();
+  const chat = await mutateChat(created.id, (latest) => {
+    latest.unattended = { kind: "schedule", startedAt };
+  });
+  emitChat(chat);
+  const botRun = startBotRun(chat.id, { botId: bot.id, kind: "schedule", folder: options.folder, notify: options.onNotify });
+  // A failed run's session is let go even when its chat was to go on: the next run starts afresh.
+  let keep = options.resume !== undefined;
+  try {
+    const run = await send(chat.id, prompt);
+    await run.done;
+  } catch (error) {
+    keep = false;
+    const text = await recordFailedRun(chat.id, "The run failed", error);
+    await addBotProblem(bot.id, text).catch(() => {});
+    if (endBotRun(chat.id, botRun)) await tellFromBot(bot.id, chat, text).catch(() => {});
+    throw error;
+  } finally {
+    endBotRun(chat.id, botRun);
+    await finishUnattended(chat.id, startedAt, !keep);
+  }
+  return chat.id;
+}
+
+/**
+ * The chat of a meeting's notes in its project, made once: it opens with what the Notetaker said of the meeting
+ * and a link to the note, and goes on as any chat of the project, which gets that opening with its first message.
+ */
+export async function meetingNotesChat(input: {
+  project: Pick<Project, "id" | "path">;
+  meeting: { id: string; title: string; start: string };
+  note: string;
+  summary: string | null;
+}): Promise<Chat> {
+  const { project, meeting, note } = input;
+  const known = (await listChats("indexed")).find(
+    (summary) =>
+      summary.projectId === project.id && summary.meeting?.id === meeting.id && summary.meeting.start === meeting.start,
+  );
+  if (known) return getChat(known.id);
+  const shown = project.path ? relative(project.path, note).split(sep).join("/") : note;
+  const content = [
+    input.summary?.trim() || `The Notetaker wrote the notes of ${meeting.title}.`,
+    `Meeting note: [${shown}](<${shown}>)`,
+  ].join("\n\n");
+  const created = await createChat(project.id, {
+    title: meeting.title,
+    messages: [{ id: id(), role: "assistant", content, createdAt: now() }],
+  });
+  const chat = await mutateChat(created.id, (latest) => {
+    latest.carryOver = true;
+    latest.meeting = { id: meeting.id, start: meeting.start, note };
+  });
+  emitChat(chat);
+  return chat;
 }
 
 /** Send each due schedule's prompt, and each due follow-up, to its chat. A run missed while the app was closed runs once at start. */

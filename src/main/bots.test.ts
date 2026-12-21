@@ -18,10 +18,12 @@ import {
   clearBotUnread,
   createBot,
   ensureChiefBot,
+  ensureNotetakerBot,
   getBot,
   isBotFolder,
   listBots,
   listDefaultAvatars,
+  notetakerVaultPath,
   readBotMemory,
   readBotMemoryFile,
   readSharedMemory,
@@ -298,6 +300,20 @@ describe('bots', () => {
     await expect(removeBot(bot.id)).rejects.toThrow('The chief of staff cannot be deleted.')
     expect(existsSync(bot.folder)).toBe(true)
     expect((await getBot(bot.id)).chief).toBe(true)
+  })
+
+  it('makes the notetaker once, with its vault in its instructions, and keeps instructions the user changed', async () => {
+    await createBot('Scout')
+    const { bot, created } = await ensureNotetakerBot('claude', (vault) => `Notes go to ${vault}.`)
+    expect(created).toBe(true)
+    expect(notetakerVaultPath(bot.id)).toBe(join(bot.folder, 'vault'))
+    expect(bot).toMatchObject({ name: 'Notetaker', agent: 'claude', notetaker: true, instructions: `Notes go to ${join(bot.folder, 'vault')}.` })
+    expect(existsSync(bot.folder)).toBe(true)
+
+    await updateBot({ id: bot.id, instructions: 'My own rules.' })
+    const again = await ensureNotetakerBot('grok', () => 'Default rules.')
+    expect(again).toMatchObject({ bot: { id: bot.id, agent: 'claude', instructions: 'My own rules.' }, created: false })
+    expect((await listBots()).filter((item) => item.notetaker)).toHaveLength(1)
   })
 
   it("keeps the chief's checklist in its memory folder", async () => {

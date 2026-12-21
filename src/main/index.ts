@@ -24,6 +24,7 @@ import { ensureChief, startScheduler } from './chatTools'
 import { openedAtLogin, startTray } from './tray'
 import { startPrWatcher } from './pullRequests'
 import { startChannels, stopChannels } from './channels'
+import { startNotetaker, stopNotetaker } from './notetaker'
 import {
   ensureStore,
   onUnreadableProjects,
@@ -219,6 +220,7 @@ app.whenReady().then(async () => {
   await ensureChief().catch((error) => console.error('Chief of staff not ready', error))
   startScheduler()
   void startChannels().catch(() => {})
+  startNotetaker()
   startPrWatcher()
   killOrphanCodegraphInits()
   void sweepWorktreeProcesses()
@@ -278,6 +280,7 @@ app.on('before-quit', (event) => {
   // Agent processes would otherwise outlive the app and keep running their turns.
   stopAgents()
   stopChannels()
+  stopNotetaker()
   stopWorktreeReaper()
   stopCodegraphJobs()
   killOrphanCodegraphInits()

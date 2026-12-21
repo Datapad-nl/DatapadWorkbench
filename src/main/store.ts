@@ -959,7 +959,8 @@ async function refreshIndex(force: boolean): Promise<ChatSummary[]> {
           schedule: chat.schedule ?? null,
           wake: chat.wake ?? null,
           unattended: chat.unattended ?? null,
-          pr: chat.pr ?? null
+          pr: chat.pr ?? null,
+          meeting: chat.meeting
         },
         edits: editsOf(chat)
       }
