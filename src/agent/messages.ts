@@ -2,6 +2,13 @@ import { errorMessage, parseToolInput, postStream, postWithEffort, providerError
 import type { Block, Message, ModelClient } from './types'
 
 const MAX_OUTPUT_TOKENS = 32_000
+const BINDING_BETA = 'thinking-binding-controls-2026-08-01'
+
+/** The headers with one more `anthropic-beta` value, joined to one the provider set in any case. */
+function withBeta(headers: Record<string, string>, beta: string): Record<string, string> {
+  const name = Object.keys(headers).find((key) => key.toLowerCase() === 'anthropic-beta') ?? 'anthropic-beta'
+  return { ...headers, [name]: headers[name] ? `${headers[name]},${beta}` : beta }
+}
 
 /** Anthropic's own API takes the key in `x-api-key`; other Messages endpoints, such as OpenRouter's, a bearer token. */
 function isAnthropicHost(baseUrl: string): boolean {
@@ -72,10 +79,21 @@ export const anthropicMessages: ModelClient = async (request, signal, on) => {
       ? { 'x-api-key': provider.apiKey }
       : { authorization: `Bearer ${provider.apiKey}` }
   const url = `${provider.baseUrl.replace(/\/+$/, '')}/messages`
-  const response = await postWithEffort(`${url} ${model.id}`, /thinking|output_config|effort/i, Boolean(request.effort), (effort) =>
+  // Anthropic's own API is always sent the thinking fields: its models think anyway, and a thought that no
+  // longer fits the conversation is dropped there instead of failing the call.
+  const thinking = own
+    ? {
+        thinking: { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
+        ...(request.effort ? { output_config: { effort: request.effort } } : {})
+      }
+    : request.effort
+      ? { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: request.effort } }
+      : undefined
+  const headers = { 'anthropic-version': '2023-06-01', ...auth, ...provider.headers }
+  const response = await postWithEffort(`${url} ${model.id}`, /thinking|output_config|effort/i, Boolean(thinking), (effort) =>
     postStream(
       url,
-      { 'anthropic-version': '2023-06-01', ...auth, ...provider.headers },
+      effort && own ? withBeta(headers, BINDING_BETA) : headers,
       {
         model: model.id,
         max_tokens: MAX_OUTPUT_TOKENS,
@@ -87,9 +105,7 @@ export const anthropicMessages: ModelClient = async (request, signal, on) => {
         ...(request.tools.length > 0
           ? { tools: request.tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.schema })) }
           : {}),
-        ...(effort && request.effort
-          ? { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: request.effort } }
-          : {})
+        ...(effort ? thinking : {})
       },
       signal
     )
@@ -100,6 +116,7 @@ export const anthropicMessages: ModelClient = async (request, signal, on) => {
   let input = 0
   let outputTokens = 0
   let truncated = false
+  let refused = false
   for await (const data of sseData(response)) {
     let event: Event
     try {
@@ -117,6 +134,7 @@ export const anthropicMessages: ModelClient = async (request, signal, on) => {
     }
     if (event.type === 'message_delta') {
       if (event.delta?.stop_reason === 'max_tokens') truncated = true
+      if (event.delta?.stop_reason === 'refusal') refused = true
     } else if (event.type === 'content_block_start' && event.index !== undefined) {
       const block = event.content_block ?? {}
       open.set(event.index, {
@@ -161,6 +179,10 @@ export const anthropicMessages: ModelClient = async (request, signal, on) => {
         content.push({ type: 'tool_call', id: block.id, name: block.name, ...parseToolInput(block.json) })
       }
     }
+  }
+  // A refusal with nothing to show would end the turn in silence.
+  if (refused && !content.some((block) => block.type === 'text' || block.type === 'tool_call')) {
+    throw providerError('The model declined this request.')
   }
   return { content, used: input + outputTokens, outputTokens, truncated }
 }

@@ -467,6 +467,75 @@ describe('transcripts', () => {
   })
 })
 
+describe('a thought bound to another conversation', () => {
+  const messagesReply = (blocks: unknown[], stop = 'end_turn'): FakeReply => ({
+    events: [...blocks, { type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: 3 } }]
+  })
+  const thoughtAndCall = messagesReply([
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Look first' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig-1' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'list_files' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{}' } },
+    { type: 'content_block_stop', index: 1 }
+  ], 'tool_use')
+  const done = (text: string): FakeReply => messagesReply([
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'content_block_stop', index: 0 }
+  ])
+  const binding: FakeReply = {
+    status: 400,
+    body: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.' } })
+  }
+  const signed = (index: number): boolean => JSON.stringify(sentMessages(index)).includes('sig-1')
+
+  it('is sent no more after the 400, also from a loaded transcript', async () => {
+    const app = await start([thoughtAndCall, binding, done('Listed'), done('Still here')], { backend: 'messages' })
+    expect(await app.prompt('List')).toEqual({ stopReason: 'end_turn' })
+    expect(server!.requests).toHaveLength(3)
+    expect(signed(1)).toBe(true)
+    expect(signed(2)).toBe(false)
+    // Nor is the thought sent in another shape.
+    expect(JSON.stringify(sentMessages(2))).not.toContain('Look first')
+    await app.call('session/close', { sessionId: app.sessionId })
+    const stored = (await readFile(join(home, `${app.sessionId}.jsonl`), 'utf8')).trim().split('\n').map((line) => (JSON.parse(line) as { type: string }).type)
+    expect(stored).toEqual(['meta', 'message', 'message', 'message', 'thinking_strip', 'message'])
+
+    const again = client(home)
+    agents.push(again.agent)
+    again.notify('_workbench/providers', { providers: app.providers })
+    await again.call('session/load', { sessionId: app.sessionId, cwd: dir, mcpServers: [] })
+    expect(again.updates).toContainEqual({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Look first' } })
+    await again.call('session/prompt', { sessionId: app.sessionId, prompt: [{ type: 'text', text: 'And?' }] })
+    expect(signed(3)).toBe(false)
+  })
+
+  it('fails the turn when the call without thoughts fails too', async () => {
+    const app = await start([thoughtAndCall, binding, binding], { backend: 'messages' })
+    await expect(app.prompt('List')).rejects.toMatchObject({ message: expect.stringContaining('bound to a different conversation') })
+    expect(server!.requests).toHaveLength(3)
+  })
+})
+
+describe('the date in the system prompt', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('stays the same for a session that runs past midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-01T23:59:00Z'))
+    const app = await start([chatText('a'), chatText('b')])
+    await app.prompt('one')
+    vi.setSystemTime(new Date('2026-03-02T00:01:00Z'))
+    await app.prompt('two')
+    expect(sentMessages(0)[0].content).toContain('Date: 2026-03-01')
+    expect(sentMessages(1)[0]).toEqual(sentMessages(0)[0])
+  })
+})
+
 describe('compaction', () => {
   it('summarises the conversation when it nears the context window', async () => {
     const app = await start([

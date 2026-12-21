@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chatCompletions } from './chatCompletions'
 import { anthropicMessages } from './messages'
 import { chatText, chatToolCall, fakeProvider, type FakeProvider, type FakeReply } from './testServer'
@@ -277,6 +277,19 @@ describe('anthropicMessages', () => {
     await expect(call).rejects.toThrow('Overloaded')
   })
 
+  it('fails on a refusal with nothing to show, and keeps a refusal\'s text', async () => {
+    const sent = await request('messages', (_body, index) =>
+      stream(index === 0
+        ? [{ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }, { type: 'content_block_stop', index: 0 }]
+        : [
+            { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+            { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'I can\'t help with that.' } },
+            { type: 'content_block_stop', index: 0 }
+          ], 'refusal'))
+    await expect(anthropicMessages(sent, never, collect().on)).rejects.toThrow('The model declined this request.')
+    expect((await anthropicMessages(sent, never, collect().on)).content).toEqual([{ type: 'text', text: 'I can\'t help with that.' }])
+  })
+
   it('tries again after 429', async () => {
     const reply = await anthropicMessages(
       await request('messages', (_body, index) =>
@@ -328,5 +341,80 @@ describe('an effort the model refuses', () => {
     const sent = await request('messages', () => refusal('max_tokens is too large'), { effort: 'high' })
     await expect(anthropicMessages(sent, never, collect().on)).rejects.toThrow('max_tokens is too large (HTTP 400)')
     expect(server!.requests).toHaveLength(1)
+  })
+
+  it('is kept after the 400 for a thought bound to another conversation, which fails the call', async () => {
+    const binding = 'messages.5.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.'
+    const sent = await request('messages', (_body, index) => (index === 0 ? refusal(binding) : messagesText), { effort: 'high' })
+    await expect(anthropicMessages(sent, never, collect().on)).rejects.toThrow('bound to a different conversation')
+    expect(server!.requests).toHaveLength(1)
+    await anthropicMessages(sent, never, collect().on)
+    expect(server!.requests[1].body.output_config).toEqual({ effort: 'high' })
+  })
+
+  it('is sent no more after a 400 that names output_config', async () => {
+    const sent = await request('messages', (_body, index) => (index === 0 ? refusal('output_config: Extra inputs are not permitted') : messagesText), { effort: 'low' })
+    expect((await anthropicMessages(sent, never, collect().on)).content).toEqual([{ type: 'text', text: 'ok' }])
+    expect(server!.requests.map((item) => [item.body.thinking, item.body.output_config])).toEqual([
+      [{ type: 'adaptive', display: 'summarized' }, { effort: 'low' }],
+      [undefined, undefined]
+    ])
+  })
+})
+
+describe('anthropicMessages on Anthropic\'s own API', () => {
+  const OWN = 'https://api.anthropic.com/v1'
+  const BETA = 'thinking-binding-controls-2026-08-01'
+  const text: FakeReply = {
+    events: [
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+      { type: 'content_block_stop', index: 0 }
+    ]
+  }
+  const real = globalThis.fetch
+  // The fake provider stands in for api.anthropic.com.
+  beforeEach(() => {
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => real(url.replace(OWN, `${server!.url}/v1`), init))
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  async function own(reply: (body: Record<string, unknown>, index: number) => FakeReply, extra: Partial<ModelRequest> = {}, headers: Record<string, string> = {}): Promise<ModelRequest> {
+    const sent = await request('messages', reply, extra)
+    return { ...sent, provider: { ...sent.provider, baseUrl: OWN, headers }, model: { ...sent.model, id: `claude-${Math.random()}` } }
+  }
+
+  it('asks for a thought that no longer fits to be dropped, with and without an effort', async () => {
+    const sent = await own(() => text)
+    await anthropicMessages(sent, never, collect().on)
+    await anthropicMessages({ ...sent, effort: 'high' }, never, collect().on)
+    const [plain, effort] = server!.requests
+    for (const sent of [plain, effort]) {
+      expect(sent.headers['x-api-key']).toBe('sk-test')
+      expect(sent.headers['anthropic-beta']).toBe(BETA)
+      expect(sent.body.thinking).toEqual({ type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } })
+    }
+    expect(plain.body.output_config).toBeUndefined()
+    expect(effort.body.output_config).toEqual({ effort: 'high' })
+  })
+
+  it('joins the beta to one the provider sets', async () => {
+    await anthropicMessages(await own(() => text, {}, { 'Anthropic-Beta': 'context-1m-2025-08-07' }), never, collect().on)
+    expect(server!.requests[0].headers['anthropic-beta']).toBe(`context-1m-2025-08-07,${BETA}`)
+  })
+
+  it('sends neither the fields nor the beta to a model that refuses thinking', async () => {
+    const sent = await own((_body, index) => (index === 0 ? { status: 400, body: JSON.stringify({ error: { message: 'thinking: Extra inputs are not permitted' } }) } : text))
+    expect((await anthropicMessages(sent, never, collect().on)).content).toEqual([{ type: 'text', text: 'ok' }])
+    expect(server!.requests[1].body.thinking).toBeUndefined()
+    expect(server!.requests[1].headers['anthropic-beta']).toBeUndefined()
+  })
+
+  it('gives another host neither the binding field nor the beta', async () => {
+    await anthropicMessages(await request('messages', () => text, { effort: 'high' }), never, collect().on)
+    expect(server!.requests[0].headers['anthropic-beta']).toBeUndefined()
+    expect(server!.requests[0].body.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
   })
 })

@@ -3,6 +3,7 @@ import { join } from 'path'
 import { chatCompletions } from './chatCompletions'
 import { connectMcp, type McpConnection, type McpServer } from './mcp'
 import { discoveryTool, isLocalStudio, requestTools } from './localTools'
+import { isThinkingBindingError } from './http'
 import { anthropicMessages } from './messages'
 import { RpcError } from './rpc'
 import { builtinTools, PLAN_HIDDEN, planEntries, SUBTASK_HIDDEN, taskTool, type Tool, type ToolResult } from './tools'
@@ -123,6 +124,11 @@ function withoutImages(message: Message): Message {
   }
 }
 
+/** Drop the signed copy of every thought, so none is sent back again. The text stays, for the app. */
+function stripThinking(messages: Message[]): void {
+  for (const message of messages) for (const block of message.content) if (block.type === 'thinking') delete block.raw
+}
+
 function describe(call: ToolCallBlock, tool: Tool | undefined, cwd: string, toolCallId: string): Shown {
   const prepared =
     tool && !call.error ? tool.prepare(call.input, cwd) : { input: call.input, title: call.name || 'Tool call', locations: [] }
@@ -184,6 +190,8 @@ export class Session {
   private mcp: McpConnection = { tools: [], close: async () => {} }
   private writes: Promise<unknown> = Promise.resolve()
   private callCount = 0
+  /** The date in the system prompt, fixed for the session so the prompt stays the same past midnight. */
+  private date = new Date().toISOString().slice(0, 10)
 
   private constructor(
     private host: SessionHost,
@@ -374,7 +382,7 @@ export class Session {
       )
     }
     parts.push(
-      `# Environment\n\n- Project folder: ${this.cwd}\n- Platform: ${process.platform}\n- Date: ${new Date().toISOString().slice(0, 10)}`
+      `# Environment\n\n- Project folder: ${this.cwd}\n- Platform: ${process.platform}\n- Date: ${this.date}`
     )
     if (instructions) parts.push(instructions)
     return parts.join('\n\n')
@@ -389,8 +397,8 @@ export class Session {
   ): Promise<ModelReply> {
     const { provider, model } = this.target()
     const client = provider.backend === 'messages' ? anthropicMessages : chatCompletions
-    try {
-      return await client(
+    const send = (): Promise<ModelReply> =>
+      client(
         {
           provider,
           model,
@@ -403,6 +411,17 @@ export class Session {
         signal,
         on
       )
+    try {
+      try {
+        return await send()
+      } catch (error) {
+        if (!isThinkingBindingError(error) || signal.aborted) throw error
+        // The prompt, the tools or the history changed since a thought was signed: these messages send no
+        // signed thought again. A subagent's context is its own; the session's is stripped in the transcript too.
+        stripThinking(messages)
+        if (!nested) this.record({ type: 'thinking_strip' })
+        return await send()
+      }
     } catch (error) {
       if (error instanceof RpcError || signal.aborted) throw error
       // A connection that failed: fetch keeps the reason in `cause`.
@@ -634,6 +653,8 @@ export class Session {
       }
       if (entry.type === 'compact' && typeof entry.summary === 'string') {
         this.context = [{ role: 'user', content: [{ type: 'text', text: SUMMARY_HEAD + entry.summary }] }]
+      } else if (entry.type === 'thinking_strip') {
+        stripThinking(this.context)
       } else if (entry.type === 'message' && entry.message && Array.isArray(entry.message.content)) {
         messages.push(entry.message)
         this.context.push(entry.message)

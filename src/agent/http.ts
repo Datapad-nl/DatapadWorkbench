@@ -78,8 +78,21 @@ export async function postStream(
 const effortRefused = new Set<string>()
 
 /**
- * Post with the effort fields, or without them for a model that refused them. A 400 whose message names
- * one of the fields (`refusal`) is tried once more without them, and the model is remembered.
+ * The 400 for a signed thought sent back after the system prompt, the tools or an earlier message changed.
+ * It names `thinking` but is no refusal of the effort fields.
+ */
+export function isThinkingBindingError(error: unknown): boolean {
+  return (
+    error instanceof RpcError &&
+    (error.data as { status?: unknown } | undefined)?.status === 400 &&
+    /bound to a different conversation|prefix_mismatch_behavior/i.test(error.message)
+  )
+}
+
+/**
+ * Post with the optional thinking and effort fields (`effort`), or without them for a model that refused
+ * them. A 400 whose message names one of the fields (`refusal`) is tried once more without them, and the
+ * model is remembered.
  */
 export async function postWithEffort(
   model: string,
@@ -92,7 +105,7 @@ export async function postWithEffort(
     return await post(send)
   } catch (error) {
     const status = error instanceof RpcError ? (error.data as { status?: unknown } | undefined)?.status : undefined
-    if (!send || status !== 400 || !refusal.test((error as Error).message)) throw error
+    if (!send || status !== 400 || isThinkingBindingError(error) || !refusal.test((error as Error).message)) throw error
     effortRefused.add(model)
     return post(false)
   }
