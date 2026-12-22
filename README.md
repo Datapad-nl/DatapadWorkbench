@@ -168,7 +168,7 @@ Every chat gets the Workbench's `workbench` MCP server next to `browser`:
 - Type `@` in a chat to ask a bot. A message that starts with `@Name` goes to that bot; a bot named later in a message is asked by the chat's agent with `ask_bot`. A bot asked from a chat answers at once with "On it." and a Working sign, and its answer then takes that message's place. Its permission prompts, questions and secret requests show in the asking chat
 - Each bot keeps a memory folder with a `MEMORY.md` index, and all bots share a memory for what every bot should know
 - Documents: add PDF, EPUB, text and Markdown files, converted into one Markdown file per chapter with an outline
-- Skills from [skills.sh](https://skills.sh), and a pick of MCP servers per bot
+- Skills of its own, and a pick of MCP servers per bot
 - A Grok bot makes images with the image model (`image_gen`, `image_edit`)
 - Chief of staff: a bot the app makes, which cannot be deleted. On a heartbeat (every 30 minutes from 08:00 to 18:59 by default) it reads its checklist and the open work each bot keeps in `STATUS.md`, hands due work to the right bot with `ask_bot`, and notifies you only when something needs you. Each bot keeps a `LESSONS.md` in its memory that its sessions start with, and adds a rule there when something goes wrong. What a bot cannot solve itself, and every failed or interrupted run, goes in its `PROBLEMS.md`; the chief reviews those on the heartbeat, writes the lesson in that bot's `LESSONS.md` and removes the entry
 
