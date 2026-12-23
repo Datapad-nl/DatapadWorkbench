@@ -1,3 +1,4 @@
+import { ConversationEngine } from './ConversationEngine'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   CLAUDE_MODELS,
@@ -1127,7 +1128,7 @@ export function SettingsModal(): React.JSX.Element | null {
           <div className="divide-y divide-line">
             <SettingRow
               label="Enable voice"
-              help="Talk to the agent on this machine. Listening uses a local Whisper model. Replies use a local Supertonic voice. Audio never leaves the computer."
+              help="Dictation and speech use local models by default. Conversation mode can use Codex Voice."
             >
               <Toggle
                 label="Enable voice"
@@ -1149,7 +1150,7 @@ export function SettingsModal(): React.JSX.Element | null {
                 </div>
                 <SettingRow
                   label="Conversation mode"
-                  help="Show the Conversation button in the chat. That button starts a live voice loop: listen, send as you talk, speak replies, interrupt."
+                  help="Show voice controls in chat. Local voice sends speech to the agent. Codex Voice answers directly and delegates actions."
                 >
                   <Toggle
                     label="Conversation mode"
@@ -1162,6 +1163,12 @@ export function SettingsModal(): React.JSX.Element | null {
                     }}
                   />
                 </SettingRow>
+                {voice.conversation && (
+                  <SettingRow stacked label="Conversation engine">
+                    <ConversationEngine account={settings.codex} engine={voice.conversationEngine}
+                      onChange={(conversationEngine) => save({ voice: { conversationEngine } })} />
+                  </SettingRow>
+                )}
                 <SettingRow label="Speak replies">
                   <Toggle
                     label="Speak replies"

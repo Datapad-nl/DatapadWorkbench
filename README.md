@@ -103,10 +103,12 @@ You do not need `codegraph install` — that wires other agents. Attach a folder
 
 **Voice**
 
-- Talk to your agent on this machine. Listening uses a local Whisper model; replies use [Supertonic 3](https://huggingface.co/supertone-oss-archive/supertonic-3), a local neural voice downloaded on first use. Audio never leaves the computer
+- Talk to your agent on this machine. Listening uses a local Whisper model; replies use [Supertonic 3](https://huggingface.co/supertone-oss-archive/supertonic-3), a local neural voice downloaded on first use. In Local mode, microphone audio stays on the computer
 - Conversation mode: a live loop — listen, send as you talk, speak replies, interrupt
 - Speak replies, send when you stop talking, and keep listening after replies
-- Mic, voice, speed, and language in Settings. Language is the one replies are spoken in, or Auto to pick one per reply. Turn on Voice, then use the Conversation button in the chat
+- With a signed-in Codex subscription, enable Conversation mode in Settings → Voice and select Codex Voice. This uses the bundled Codex app server and your ChatGPT plan, without an API key. Local is the default.
+- Codex Voice streams microphone audio to OpenAI and speaks with you directly. Ordinary conversation stays out of the project chat. Explicit actions go to the selected agent with relevant context. OpenAI receives the agent’s result for a spoken update. If the voice connection fails, the session ends. Local mode sends transcribed speech directly to the chat agent.
+- Mic, voice, speed, and language in Settings. Language is the one replies are spoken in, or Auto to pick one per reply. Turn on Conversation mode, then use the Local voice or Codex Voice button in chat
 
 **Chats**
 

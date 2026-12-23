@@ -346,12 +346,24 @@ export type ChatSummary = Omit<Chat, 'messages'> & {
   messageCount: number
 }
 
+export function hasCodexSubscription(info?: Pick<ClaudeCliInfo, 'signedIn' | 'subscription'>): boolean {
+  const plan = info?.subscription?.toLowerCase().trim()
+  return Boolean(info?.signedIn && plan && !['free', 'chatgpt', 'unknown', 'none'].includes(plan))
+}
+
+export type CodexVoiceEvent =
+  | { type: 'action'; task: string; context: string; callId: string }
+  | { type: 'closed' }
+  | { type: 'transcript'; role: 'user' | 'assistant'; text: string }
+  | { type: 'talking'; role: 'user' | 'assistant' }
+
 export type VoiceSettings = {
   enabled: boolean
   speakReplies: boolean
   autoSend: boolean
   handsFree: boolean
   conversation: boolean
+  conversationEngine: 'local' | 'codex'
   voiceURI: string
   micDeviceId: string
   rate: number
@@ -372,6 +384,7 @@ export const DEFAULT_VOICE: VoiceSettings = {
   autoSend: true,
   handsFree: false,
   conversation: false,
+  conversationEngine: 'local',
   voiceURI: 'M1',
   micDeviceId: '',
   rate: 1,
@@ -667,6 +680,7 @@ export function normalizeVoiceSettings(value: unknown): VoiceSettings {
     autoSend: raw.autoSend !== false,
     handsFree: Boolean(raw.handsFree),
     conversation: Boolean(raw.conversation),
+    conversationEngine: raw.conversationEngine === 'codex' ? 'codex' : 'local',
     voiceURI: typeof raw.voiceURI === 'string' && NEURAL_VOICE.test(raw.voiceURI) ? raw.voiceURI : DEFAULT_VOICE.voiceURI,
     micDeviceId: typeof raw.micDeviceId === 'string' ? raw.micDeviceId : '',
     rate: Math.min(2, Math.max(0.7, rate)),

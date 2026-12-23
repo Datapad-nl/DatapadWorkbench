@@ -1,3 +1,4 @@
+import type { CodexVoiceEvent } from '../shared/types'
 import type { GrammarCatalog } from '../shared/grammarCatalog'
 import type { ExplorerStatus, FileEdit, FileEntry, FileScope } from '../shared/explorer'
 import { contextBridge, ipcRenderer } from 'electron'
@@ -210,6 +211,18 @@ const api = {
   }): Promise<ProviderModel[]> => unwrap(ipcRenderer.invoke('provider:listModels', input)),
   getVoiceModelStatus: () => ipcRenderer.invoke('voice:modelStatus') as Promise<VoiceModelStatus>,
   ensureVoiceModel: () => ipcRenderer.invoke('voice:ensureModel') as Promise<VoiceModelStatus>,
+  connectVoice: (id: string, sdp: string) => ipcRenderer.invoke('voice:connect', id, sdp) as Promise<string>,
+  acknowledgeVoice: (id: string, callId: string, accepted: boolean) =>
+    ipcRenderer.send('voice:ack', id, callId, accepted),
+  speakVoice: (id: string, text: string) => ipcRenderer.send('voice:speak', id, text),
+  closeVoice: (id: string) => ipcRenderer.send('voice:close', id),
+  onVoiceEvent: (id: string, listener: (event: CodexVoiceEvent) => void) => {
+    const wrapped = (_event: unknown, session: string, event: CodexVoiceEvent): void => {
+      if (session === id) listener(event)
+    }
+    ipcRenderer.on('voice:event', wrapped)
+    return () => { ipcRenderer.removeListener('voice:event', wrapped) }
+  },
   ensureMic: () => ipcRenderer.invoke('voice:ensureMic') as Promise<boolean>,
   getMicAccess: () =>
     ipcRenderer.invoke('voice:micAccess') as Promise<

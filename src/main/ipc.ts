@@ -1,3 +1,4 @@
+import { connectVoice, voiceCall } from './realtimeVoice'
 import { listFolder, editFile, readProjectImage } from './explorer'
 import { designRequest } from './design'
 import { grammarService } from './grammarCatalog'
@@ -991,6 +992,11 @@ export function registerIpc(show: () => boolean): void {
 
   ipcMain.handle('claude:options', (_event, model: string) => getClaudeOptions(model ?? ''))
   ipcMain.handle('codex:options', () => getCodexOptions())
+  ipcMain.handle('voice:connect', ({ sender }, id: string, sdp: string) => connectVoice(sender, id, sdp))
+  ipcMain.on('voice:ack', ({ sender }, id: string, callId: string, accepted: boolean) =>
+    voiceCall(sender, id)?.acknowledge(callId, accepted))
+  ipcMain.on('voice:speak', ({ sender }, id: string, text: string) => voiceCall(sender, id)?.speak(text))
+  ipcMain.on('voice:close', ({ sender }, id: string) => voiceCall(sender, id)?.close())
   ipcMain.handle('voice:modelStatus', () => readVoiceModelStatus())
   ipcMain.handle('voice:ensureModel', async () => ensureVoiceModel())
   ipcMain.handle('voice:ensureMic', async () => ensureMicAccess())

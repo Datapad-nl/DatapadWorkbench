@@ -47,6 +47,11 @@ function codexBinary(require: NodeJS.Require): string | null {
   }
 }
 
+export function bundledCodexBinary(): string | null {
+  const require = createRequire(__filename)
+  return codexBinary(createRequire(require.resolve('@agentclientprotocol/codex-acp/package.json')))
+}
+
 /**
  * Starts the ACP adapter that runs Codex on the user's own ChatGPT sign-in, in a utility process like Claude Code.
  * `extraEnv` holds the secrets of a project's environment: Codex takes no environment per session.

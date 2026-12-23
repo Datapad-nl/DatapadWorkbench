@@ -1,3 +1,4 @@
+import { startRealtime, voiceActionMessage } from './realtime'
 import {
   createContext,
   useCallback,
@@ -8,7 +9,7 @@ import {
   useState,
   type ReactNode
 } from 'react'
-import { DEFAULT_VOICE, type VoiceModelStatus, type VoiceSettings } from '../../../shared/types'
+import { hasCodexSubscription, DEFAULT_VOICE, type VoiceModelStatus, type VoiceSettings } from '../../../shared/types'
 import { shouldAnnounceProgress, STILL_ON_IT_SPEECH, useChatProgress } from '../progress'
 import { useStreams, useWorkspace } from '../workspace'
 import {
@@ -46,6 +47,8 @@ type ListenOptions = { preserveSpeech?: boolean; context?: AudioContext; stream?
 type VoiceContextValue = {
   enabled: boolean
   conversation: boolean
+  codexVoice: boolean
+  codexStream: MediaStream | null
   live: boolean
   userTalking: boolean
   status: VoiceUiStatus
@@ -86,6 +89,9 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
   const [live, setLive] = useState(false)
   const [userTalking, setUserTalking] = useState(false)
   const [replyMuted, setReplyMuted] = useState(false)
+  const realtime = useRef<ReturnType<typeof startRealtime> | null>(null)
+  const [codexStream, setCodexStream] = useState<MediaStream | null>(null)
+  const pendingAction = useRef<string | null>(null)
   const recorder = useRef<Recorder | null>(null)
   const liveRef = useRef(false)
   /** The running conversation, so main can drop what was said in it once it ends. */
@@ -185,6 +191,10 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
   }, [chatsById])
 
   const stopAll = useCallback(() => {
+    realtime.current?.close()
+    realtime.current = null
+    setCodexStream(null)
+    pendingAction.current = null
     micSession.current += 1
     // A correction said during the conversation would otherwise go out once the running turn ends.
     if (conversationId.current) void window.workbench.endConversation(conversationId.current)
@@ -321,6 +331,7 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
   }, [sendMessage, setStatus])
 
   const startListen = useCallback(async (opts?: ListenOptions) => {
+    if (liveRef.current && voiceRef.current.conversationEngine === 'codex') return
     if (opts?.stream) {
       if (recorder.current) {
         const previous = recorder.current
@@ -390,16 +401,102 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
   }, [handleClip, setStatus])
   startListenRef.current = startListen
 
-  const toggleListen = useCallback(() => {
-    if (voiceRef.current.conversation) {
-      if (liveRef.current) {
-        stopAll()
-        return
+  const toggleConversation = useCallback(() => {
+    if (liveRef.current) {
+      // Ending the conversation drops the clip in progress, any reply still playing, and corrections not yet sent.
+      stopAll()
+      return
+    }
+    if (recorder.current || listenLock.current || clipBusy.current) stopAll()
+    liveRef.current = true
+    conversationId.current = crypto.randomUUID()
+    setCaption('')
+    setLive(true)
+    setError(null)
+    setStatus('loading')
+    const current = voiceRef.current
+    if (current.conversationEngine === 'codex') {
+      stopAside()
+      stopSpeaking()
+      speakEpoch.current += 1
+    } else primeTtsOutput()
+    const session = micSession.current
+    // Live mode speaks and sends on its own, so saved settings stay as the user left them and a reload
+    // does not keep speaking or sending after the conversation ended.
+    void (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('This window cannot access the microphone')
+        }
+        const stream = await openLiveMicStream(current.micDeviceId || undefined)
+        if (!liveRef.current || session !== micSession.current) {
+          stream.getTracks().forEach((track) => track.stop())
+          return
+        }
+        if (current.conversationEngine === 'codex') {
+          const chatId = activeChatIdRef.current
+          const id = conversationId.current
+          if (!hasCodexSubscription(settings?.codex) || !id) {
+            stream.getTracks().forEach((track) => track.stop())
+            throw new Error('Sign in to Codex with a ChatGPT subscription to use voice.')
+          }
+          realtime.current = startRealtime(stream, {
+            ready: () => {
+              setCodexStream(stream)
+              setStatus('listening')
+            },
+            event: (event) => {
+              if (session !== micSession.current || chatId !== activeChatIdRef.current) return
+              if (event.type === 'talking') {
+                setUserTalking(event.role === 'user')
+                setStatus(event.role === 'user' ? 'listening' : 'speaking')
+                return
+              }
+              if (event.type === 'transcript') {
+                setUserTalking(false)
+                if (event.text.trim()) setCaption(event.text.trim())
+                if (event.role === 'assistant') setStatus('listening')
+                return
+              }
+              const call = realtime.current
+              if (!chatId) {
+                call?.acknowledge(event.callId, false)
+                realtime.current?.report('No active chat. Ask the user to open a project chat first.')
+                return
+              }
+              const message = voiceActionMessage(event)
+              pendingAction.current = message
+              void sendMessage(chatId, message, undefined, undefined, id).catch(() => false).then((sent) => {
+                call?.acknowledge(event.callId, sent)
+                if (!sent && conversationId.current === id && pendingAction.current === message) {
+                  pendingAction.current = null
+                  realtime.current?.report('Workbench could not send the action to the agent.')
+                }
+              })
+            },
+            disconnected: () => {
+              stopAll()
+              setError('Codex Voice disconnected. Start a new conversation to reconnect.')
+              setStatus('error')
+            }
+          })
+          return
+        }
+        await startListen({ preserveSpeech: true, stream })
+      } catch (err) {
+        console.error('conversation mic', err)
+        if (session !== micSession.current) return
+        liveRef.current = false
+        setLive(false)
+        setError(err instanceof Error ? err.message : 'Could not start the microphone')
+        setStatus('error')
       }
-      liveRef.current = true
-      conversationId.current = crypto.randomUUID()
-      setLive(true)
-      void startListen({ preserveSpeech: true })
+    })()
+  }, [sendMessage, setStatus, startListen, stopAll, settings?.codex])
+
+  const toggleListen = useCallback(() => {
+    if (liveRef.current || voiceRef.current.conversation) {
+      toggleConversation()
       return
     }
     if (statusRef.current === 'listening') {
@@ -415,52 +512,14 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
     }
     if (statusRef.current === 'transcribing') return
     void startListen()
-  }, [handleClip, setStatus, startListen, stopAll])
-
-  const toggleConversation = useCallback(() => {
-    if (liveRef.current) {
-      // Ending the conversation drops the clip in progress, any reply still playing, and corrections not yet sent.
-      stopAll()
-      return
-    }
-    liveRef.current = true
-    conversationId.current = crypto.randomUUID()
-    setCaption('')
-    setLive(true)
-    setError(null)
-    setStatus('loading')
-    primeTtsOutput()
-    const current = voiceRef.current
-    const session = micSession.current
-    // Live mode speaks and sends on its own, so saved settings stay as the user left them and a reload
-    // does not keep speaking or sending after the conversation ended.
-    void (async () => {
-      try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('This window cannot access the microphone')
-        }
-        const stream = await openLiveMicStream(current.micDeviceId || undefined)
-        if (!liveRef.current || session !== micSession.current) {
-          stream.getTracks().forEach((track) => track.stop())
-          return
-        }
-        await startListen({ preserveSpeech: true, stream })
-      } catch (err) {
-        console.error('conversation mic', err)
-        if (session !== micSession.current) return
-        liveRef.current = false
-        setLive(false)
-        setError(err instanceof Error ? err.message : 'Could not start the microphone')
-        setStatus('error')
-      }
-    })()
-  }, [setStatus, startListen, stopAll])
+  }, [handleClip, setStatus, startListen, toggleConversation])
 
   // Only the open chat is read aloud, so switching chats ends the old chat's speech and turn.
   const spokenChat = useRef(activeChatId)
   useEffect(() => {
     if (spokenChat.current === activeChatId) return
     spokenChat.current = activeChatId
+    if (liveRef.current && voiceRef.current.conversationEngine === 'codex') stopAll()
     speakEpoch.current += 1
     stopAside()
     stopSpeaking()
@@ -468,7 +527,7 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
     if (statusRef.current === 'speaking' || statusRef.current === 'waiting') {
       setStatus(recorder.current ? 'listening' : 'idle')
     }
-  }, [activeChatId, setStatus])
+  }, [activeChatId, setStatus, stopAll])
 
   useEffect(() => {
     const shouldSpeak = liveRef.current || (voice.enabled && voice.speakReplies)
@@ -476,6 +535,22 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
     const spoken = speechState(activeChatId)
 
     const stream = streams[activeChatId]
+    if (liveRef.current && voice.conversationEngine === 'codex') {
+      if (stream?.status === 'streaming') return
+      const messages = chatsById[activeChatId]?.messages
+      const last = messages?.at(-1)
+      if (last?.role === 'assistant' && !last.fromBot?.pending) spoken.ids.add(last.id)
+      if (!pendingAction.current || !realtime.current) return
+      if (stream?.status === 'error') {
+        pendingAction.current = null
+        realtime.current.report('The requested Workbench action failed. Check the chat for details.')
+      } else if (last?.role === 'assistant' && !last.fromBot &&
+        messages?.findLast((message) => message.role === 'user')?.content === pendingAction.current) {
+        pendingAction.current = null
+        realtime.current.report(speakableText(last.content) || 'The agent returned no spoken summary.')
+      }
+      return
+    }
     if (stream?.status === 'streaming') {
       if (!spoken.hearing) {
         spoken.hearing = true
@@ -597,7 +672,7 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
       const chatId = activeChatIdRef.current
       const voiceNow = voiceRef.current
       const shouldSpeak = liveRef.current || (voiceNow.enabled && voiceNow.speakReplies)
-      if (!chatId || !shouldSpeak) return
+      if ((liveRef.current && voiceNow.conversationEngine === 'codex') || !chatId || !shouldSpeak) return
       const stream = streamsRef.current[chatId]
       if (stream?.status !== 'streaming') {
         turnChat.current = null
@@ -674,6 +749,12 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
     wasEnabled.current = voice.enabled
   }, [stopAll, voice.enabled])
 
+  const previousEngine = useRef(voice.conversationEngine)
+  useEffect(() => {
+    if (previousEngine.current !== voice.conversationEngine && liveRef.current) stopAll()
+    previousEngine.current = voice.conversationEngine
+  }, [voice.conversationEngine, stopAll])
+
   const wasConversation = useRef(voice.conversation)
   useEffect(() => {
     if (wasConversation.current && !voice.conversation && liveRef.current) {
@@ -706,10 +787,13 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
 
   const consumeTranscript = useCallback(() => setPendingTranscript(null), [])
 
+  const codexVoice = voice.conversationEngine === 'codex'
   const value = useMemo<VoiceContextValue>(
     () => ({
       enabled: voice.enabled,
       conversation: voice.conversation,
+      codexVoice,
+      codexStream,
       live,
       userTalking,
       status,
@@ -721,13 +805,15 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
       toggleListen,
       toggleConversation,
       stopAll,
-      speaks: live || (voice.enabled && voice.speakReplies),
+      speaks: live ? !codexVoice : voice.enabled && voice.speakReplies,
       // Muting lasts one request. Once it is over there is nothing left to mute.
       replyMuted: replyMuted && activeStreaming,
       muteReply
     }),
     [
       activeStreaming,
+      codexVoice,
+      codexStream,
       caption,
       consumeTranscript,
       error,
@@ -802,6 +888,8 @@ export function useVoice(): VoiceContextValue {
     return {
       enabled: false,
       conversation: false,
+      codexVoice: false,
+      codexStream: null,
       live: false,
       userTalking: false,
       status: 'idle',

@@ -60,6 +60,7 @@ import {
 } from '../../../shared/types'
 import { BotAvatar, useBots } from '../bots'
 import { useChatProgress } from '../progress'
+import { CodexVoicePanel } from '../voice/CodexVoicePanel'
 import { VoiceBlob } from '../voice/VoiceBlob'
 import { useVoice } from '../voice/VoiceProvider'
 import { useStreamStatuses, useStreams, useWorkspace, type RightPaneId } from '../workspace'
@@ -2498,6 +2499,8 @@ function Composer({
   const {
     enabled: voiceOn,
     conversation: voiceConversation,
+    codexVoice,
+    codexStream,
     live: voiceLive,
     userTalking,
     status: voiceStatus,
@@ -2893,7 +2896,7 @@ function Composer({
     : (voiceError ??
       (voiceLive
         ? voiceStatus === 'listening'
-          ? 'Conversation on · listening — pause to send, work starts now'
+          ? 'Conversation on · listening'
           : voiceStatus === 'transcribing'
             ? 'Conversation on · transcribing…'
             : voiceStatus === 'speaking'
@@ -2932,7 +2935,15 @@ function Composer({
           />
         )}
       <div className="rounded-[16px] border border-line-strong bg-raised px-3 pt-3 pb-2.5 shadow-[0_18px_40px_-18px_rgba(0,0,0,.7)] focus-within:border-accent-line">
-        {(voiceLive || voiceError) && (
+        {voiceLive && codexVoice ? (
+          <CodexVoicePanel
+            stream={codexStream}
+            status={voiceStatus}
+            talking={userTalking}
+            caption={voiceCaption}
+            onEnd={toggleConversation}
+          />
+        ) : (voiceLive || voiceError) && (
           <div className="mb-3 overflow-hidden rounded-xl bg-black">
             {voiceLive && (
               <VoiceBlob
@@ -3280,20 +3291,21 @@ function Composer({
                   ? 'bg-accent-soft text-accent shadow-[inset_0_0_0_1px_var(--color-accent-line)]'
                   : 'text-muted hover:bg-hover hover:text-ink'
               }`}
-              aria-label={voiceLive ? 'Stop conversation' : 'Start conversation'}
+              aria-label={codexVoice ? (voiceLive ? 'Stop Codex Voice' : 'Start Codex Voice') :
+                (voiceLive ? 'Stop conversation' : 'Start conversation')}
               onClick={toggleConversation}
             >
-              {voiceLive ? (
+              {voiceLive && !codexVoice ? (
                 <span className="h-[18px] w-6 overflow-hidden rounded-sm bg-black">
                   <VoiceBlob size="chip" variant={voiceMode === 'grok' ? 'grok' : 'user'} />
                 </span>
               ) : (
                 <MicIcon listening={false} />
               )}
-              Conversation
+              {codexVoice ? 'Codex Voice' : 'Local voice'}
             </button>
           )}
-          {voiceOn && !voiceLive && (
+          {voiceOn && !voiceLive && !(voiceConversation && codexVoice) && (
             <button
               type="button"
               data-testid="voice-mic"
