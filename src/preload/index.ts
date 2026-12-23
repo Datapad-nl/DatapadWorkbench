@@ -211,7 +211,8 @@ const api = {
   }): Promise<ProviderModel[]> => unwrap(ipcRenderer.invoke('provider:listModels', input)),
   getVoiceModelStatus: () => ipcRenderer.invoke('voice:modelStatus') as Promise<VoiceModelStatus>,
   ensureVoiceModel: () => ipcRenderer.invoke('voice:ensureModel') as Promise<VoiceModelStatus>,
-  connectVoice: (id: string, sdp: string) => ipcRenderer.invoke('voice:connect', id, sdp) as Promise<string>,
+  connectVoice: (id: string, sdp: string, chatId: string) => ipcRenderer.invoke('voice:connect', id, sdp, chatId) as Promise<string>,
+  forwardVoice: (id: string, generation: number) => ipcRenderer.send('voice:forward', id, generation),
   acknowledgeVoice: (id: string, callId: string, accepted: boolean) =>
     ipcRenderer.send('voice:ack', id, callId, accepted),
   speakVoice: (id: string, text: string) => ipcRenderer.send('voice:speak', id, text),

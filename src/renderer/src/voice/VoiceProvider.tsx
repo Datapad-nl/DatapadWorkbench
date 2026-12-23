@@ -1,4 +1,4 @@
-import { startRealtime, voiceActionMessage } from './realtime'
+import { startRealtime } from './realtime'
 import {
   createContext,
   useCallback,
@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode
 } from 'react'
-import { hasCodexSubscription, DEFAULT_VOICE, type VoiceModelStatus, type VoiceSettings } from '../../../shared/types'
+import { hasCodexSubscription, DEFAULT_VOICE, type VoiceTask, type VoiceModelStatus, type VoiceSettings } from '../../../shared/types'
 import { shouldAnnounceProgress, STILL_ON_IT_SPEECH, useChatProgress } from '../progress'
 import { useStreams, useWorkspace } from '../workspace'
 import {
@@ -55,6 +55,8 @@ type VoiceContextValue = {
   error: string | null
   model: VoiceModelStatus
   pendingTranscript: string | null
+  fallback: { task: string; forward: () => void } | null
+  voiceTask: VoiceTask | null
   caption: string
   consumeTranscript: () => void
   toggleListen: () => void
@@ -91,7 +93,13 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
   const [replyMuted, setReplyMuted] = useState(false)
   const realtime = useRef<ReturnType<typeof startRealtime> | null>(null)
   const [codexStream, setCodexStream] = useState<MediaStream | null>(null)
-  const pendingAction = useRef<string | null>(null)
+  const [fallback, setFallback] = useState<VoiceContextValue['fallback']>(null)
+  const fallbackTimer = useRef<number | undefined>(undefined)
+  const clearFallback = useCallback(() => {
+    window.clearTimeout(fallbackTimer.current)
+    setFallback(null)
+  }, [])
+  const [voiceTask, setVoiceTask] = useState<VoiceTask | null>(null)
   const recorder = useRef<Recorder | null>(null)
   const liveRef = useRef(false)
   /** The running conversation, so main can drop what was said in it once it ends. */
@@ -194,7 +202,8 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
     realtime.current?.close()
     realtime.current = null
     setCodexStream(null)
-    pendingAction.current = null
+    clearFallback()
+    setVoiceTask(null)
     micSession.current += 1
     // A correction said during the conversation would otherwise go out once the running turn ends.
     if (conversationId.current) void window.workbench.endConversation(conversationId.current)
@@ -230,7 +239,7 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
     recorder.current = null
     if (current) void current.stop()
     setStatus('idle')
-  }, [setStatus])
+  }, [clearFallback, setStatus])
 
   const handleClip = useCallback(async (clip: PcmClip, session: number, source?: Recorder) => {
     if (source && recorder.current === source) recorder.current = null
@@ -435,6 +444,10 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
         }
         if (current.conversationEngine === 'codex') {
           const chatId = activeChatIdRef.current
+          if (!chatId) {
+            stream.getTracks().forEach(track => track.stop())
+            throw new Error('Open a chat before starting voice.')
+          }
           const id = conversationId.current
           if (!hasCodexSubscription(settings?.codex) || !id) {
             stream.getTracks().forEach((track) => track.stop())
@@ -447,7 +460,23 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
             },
             event: (event) => {
               if (session !== micSession.current || chatId !== activeChatIdRef.current) return
+              if (event.type === 'routed') {
+                clearFallback()
+                return
+              }
+              if (event.type === 'candidate') {
+                clearFallback()
+                fallbackTimer.current = window.setTimeout(() => setFallback({
+                  task: event.task,
+                  forward: () => {
+                    clearFallback()
+                    realtime.current?.forward(event.generation)
+                  }
+                }), 3000)
+                return
+              }
               if (event.type === 'talking') {
+                if (event.role === 'user') clearFallback()
                 setUserTalking(event.role === 'user')
                 setStatus(event.role === 'user' ? 'listening' : 'speaking')
                 return
@@ -458,28 +487,17 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
                 if (event.role === 'assistant') setStatus('listening')
                 return
               }
-              const call = realtime.current
-              if (!chatId) {
-                call?.acknowledge(event.callId, false)
-                realtime.current?.report('No active chat. Ask the user to open a project chat first.')
-                return
+              if (event.type === 'task') {
+                if (event.state.phase === 'sending') clearFallback()
+                setVoiceTask(event.state)
               }
-              const message = voiceActionMessage(event)
-              pendingAction.current = message
-              void sendMessage(chatId, message, undefined, undefined, id).catch(() => false).then((sent) => {
-                call?.acknowledge(event.callId, sent)
-                if (!sent && conversationId.current === id && pendingAction.current === message) {
-                  pendingAction.current = null
-                  realtime.current?.report('Workbench could not send the action to the agent.')
-                }
-              })
             },
             disconnected: () => {
               stopAll()
               setError('Codex Voice disconnected. Start a new conversation to reconnect.')
               setStatus('error')
             }
-          })
+          }, chatId)
           return
         }
         await startListen({ preserveSpeech: true, stream })
@@ -492,7 +510,7 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
         setStatus('error')
       }
     })()
-  }, [sendMessage, setStatus, startListen, stopAll, settings?.codex])
+  }, [clearFallback, setStatus, startListen, stopAll, settings?.codex])
 
   const toggleListen = useCallback(() => {
     if (liveRef.current || voiceRef.current.conversation) {
@@ -540,15 +558,6 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
       const messages = chatsById[activeChatId]?.messages
       const last = messages?.at(-1)
       if (last?.role === 'assistant' && !last.fromBot?.pending) spoken.ids.add(last.id)
-      if (!pendingAction.current || !realtime.current) return
-      if (stream?.status === 'error') {
-        pendingAction.current = null
-        realtime.current.report('The requested Workbench action failed. Check the chat for details.')
-      } else if (last?.role === 'assistant' && !last.fromBot &&
-        messages?.findLast((message) => message.role === 'user')?.content === pendingAction.current) {
-        pendingAction.current = null
-        realtime.current.report(speakableText(last.content) || 'The agent returned no spoken summary.')
-      }
       return
     }
     if (stream?.status === 'streaming') {
@@ -800,6 +809,8 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
       error,
       model,
       pendingTranscript,
+      fallback,
+      voiceTask,
       caption,
       consumeTranscript,
       toggleListen,
@@ -814,6 +825,8 @@ export function VoiceProvider({ children }: { children: ReactNode }): React.JSX.
       activeStreaming,
       codexVoice,
       codexStream,
+      fallback,
+      voiceTask,
       caption,
       consumeTranscript,
       error,
@@ -896,6 +909,8 @@ export function useVoice(): VoiceContextValue {
       error: null,
       model: emptyModel,
       pendingTranscript: null,
+      fallback: null,
+      voiceTask: null,
       caption: '',
       consumeTranscript: () => undefined,
       toggleListen: () => undefined,

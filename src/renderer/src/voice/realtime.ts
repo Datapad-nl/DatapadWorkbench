@@ -1,9 +1,6 @@
 import type { CodexVoiceEvent } from '../../../shared/types'
 
-export function voiceActionMessage(action: Extract<CodexVoiceEvent, { type: 'action' }>): string {
-  const task = 'Voice request\n' + action.task.trim()
-  return action.context.trim() ? task + '\n\nConversation context\n' + action.context.trim() : task
-}
+export { voiceActionMessage } from '../../../shared/voiceAction'
 
 type Events = {
   ready: () => void
@@ -12,11 +9,12 @@ type Events = {
 }
 
 // OpenAI's remote audio track carries both conversation and spoken task results.
-export function startRealtime(stream: MediaStream, events: Events) {
+export function startRealtime(stream: MediaStream, events: Events, chatId = '') {
   const peer = new RTCPeerConnection()
   const audio = new Audio()
   const channel = peer.createDataChannel('oai-events')
   let closed = false
+  let reconnect: number | undefined
   const id = crypto.randomUUID()
   const unsubscribe = window.workbench.onVoiceEvent(id, (event) => {
     if (closed) return
@@ -29,6 +27,7 @@ export function startRealtime(stream: MediaStream, events: Events) {
     if (closed) return
     closed = true
     window.clearTimeout(timeout)
+    window.clearTimeout(reconnect)
     unsubscribe()
     window.workbench.closeVoice(id)
     channel.close()
@@ -54,7 +53,9 @@ export function startRealtime(stream: MediaStream, events: Events) {
     void audio.play().catch(fail)
   }
   peer.onconnectionstatechange = () => {
-    if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) fail()
+    window.clearTimeout(reconnect)
+    if (peer.connectionState === 'disconnected') reconnect = window.setTimeout(fail, 8000)
+    if (['failed', 'closed'].includes(peer.connectionState)) fail()
   }
   channel.onerror = channel.onclose = fail
   channel.onopen = () => {
@@ -68,7 +69,7 @@ export function startRealtime(stream: MediaStream, events: Events) {
     if (closed) return
     await peer.setLocalDescription(offer)
     if (closed || !offer.sdp) return
-    const sdp = await window.workbench.connectVoice(id, offer.sdp)
+    const sdp = await window.workbench.connectVoice(id, offer.sdp, chatId)
     if (!closed) await peer.setRemoteDescription({ type: 'answer', sdp })
   }
   void connect().catch(fail)
@@ -76,5 +77,8 @@ export function startRealtime(stream: MediaStream, events: Events) {
     if (!closed) window.workbench.acknowledgeVoice(id, callId, accepted)
   }
 
-  return { close, report, acknowledge }
+  function forward(generation: number): void {
+    if (!closed) window.workbench.forwardVoice(id, generation)
+  }
+  return { close, report, acknowledge, forward }
 }

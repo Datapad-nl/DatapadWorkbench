@@ -1,47 +1,62 @@
-// Some voice turns finish as speech alone even when the user explicitly addresses
-// the agent. Give native delegation priority, then ask the same dispatcher to
-// check the request. Never send a transcript directly to the project chat.
-const addressesAgent = /^(?:(?:can|could|would|will) you )?(?:please )?(?:(?:ask|tell|have|get|instruct) (?:the |my |our )?(?:workbench |coding |project )?agents?\b|(?:send|pass|forward|delegate) .{1,160}? to (?:the |my |our )?(?:workbench |coding |project )?agents?\b|(?:vraag|zeg|laat) (?:de |mijn )?(?:workbench )?agents?\b)/i
-
-export function voiceHandoff(recover: (input: string) => void) {
+// Give the native handoff first chance, then ask the dispatcher to classify the
+// utterance. A native handoff request alone is not proof of tool execution.
+export function voiceHandoff(recover: (input: string, generation: number) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let delegated = false
   let speaking = false
   let delivered = false
+  let generation = 0
+  let checked = false
   const history: { role: string; text: string }[] = []
 
   function cancel(): void {
     clearTimeout(timer)
     timer = undefined
   }
+  function schedule(): void {
+    cancel()
+    if (delivered || checked || speaking || !history.length) return
+    timer = setTimeout(() => {
+      checked = true
+      recover(JSON.stringify(history), generation)
+    }, delegated ? 5000 : 1200)
+  }
+  function begin(): void {
+    cancel()
+    speaking = true
+    delegated = false
+    delivered = false
+    checked = false
+    generation++
+  }
 
   return {
     userStarted() {
-      if (speaking) return
-      cancel()
-      speaking = true
-      delegated = false
-      delivered = false
+      if (!speaking) begin()
     },
     delegated() {
-      delegated = true
-      cancel()
+      if (!delegated) {
+        delegated = true
+        schedule()
+      }
     },
     transcript(role: 'user' | 'assistant', text: string) {
-      if (role === 'user') speaking = false
+      if (role === 'user') {
+        if (!speaking) begin()
+        speaking = false
+      }
       if (!text.trim()) return
-      history.push({ role, text: text.trim().slice(0, 1500) })
-      if (history.length > 8) history.shift()
-      if (role !== 'user' || delegated || !addressesAgent.test(text.trim().replace(/[,.:!?]+/g, ''))) return
-      const input = JSON.stringify(history)
-      cancel()
-      timer = setTimeout(() => {
-        timer = undefined
-        recover(input)
-      }, 1800)
+      history.push({ role, text: text.trim().slice(0, 3000) })
+      if (history.length > 10) history.shift()
+      if (role === 'user') schedule()
     },
-    claim() {
-      if (delivered) return false
+    candidate() {
+      const last = history.at(-1)
+      if (delivered || speaking || last?.role !== 'user') return
+      return { generation, task: last.text, context: history.slice(0, -1).map(item => item.role + ': ' + item.text).join('\n').slice(-3000) }
+    },
+    claim(turn = generation) {
+      if (delivered || turn !== generation) return false
       delivered = true
       cancel()
       return true

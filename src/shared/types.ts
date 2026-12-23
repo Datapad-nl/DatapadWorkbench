@@ -351,8 +351,17 @@ export function hasCodexSubscription(info?: Pick<ClaudeCliInfo, 'signedIn' | 'su
   return Boolean(info?.signedIn && plan && !['free', 'chatgpt', 'unknown', 'none'].includes(plan))
 }
 
+export type VoiceTask = {
+  id: string
+  task: string
+  phase: 'sending' | 'working' | 'approval' | 'question' | 'completed' | 'failed' | 'stopped'
+}
+
 export type CodexVoiceEvent =
-  | { type: 'action'; task: string; context: string; callId: string }
+  | { type: 'routed' }
+  | { type: 'candidate'; generation: number; task: string }
+  | { type: 'task'; state: VoiceTask }
+  | { type: 'action'; intent?: 'status' | 'work'; task: string; context: string; callId: string }
   | { type: 'closed' }
   | { type: 'transcript'; role: 'user' | 'assistant'; text: string }
   | { type: 'talking'; role: 'user' | 'assistant' }

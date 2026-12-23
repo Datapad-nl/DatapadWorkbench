@@ -1,3 +1,5 @@
+import { voiceCoordinator, type VoiceCoordinator } from './voiceCoordinator'
+import { mobileVoice } from './mobileVoice'
 import { connectVoice, voiceCall } from './realtimeVoice'
 import { listFolder, editFile, readProjectImage } from './explorer'
 import { designRequest } from './design'
@@ -267,7 +269,44 @@ import {
   saveUserTheme
 } from './themes'
 
+const voiceChats = new Map<string, VoiceCoordinator>()
+
+function coordinatorFor(chatId: string): VoiceCoordinator {
+  const existing = voiceChats.get(chatId)
+  if (existing) return existing
+  const coordinator = voiceCoordinator(chatId, async (id, message) => {
+    if (isStreaming(id)) {
+      // A steer can restart an agent. Wait for the last turn, not the interrupted draft.
+      const steered = await startAside(id, undefined, message)
+      if (!isStreaming(id)) return { done: getChat(id) }
+      const done = new Promise<Chat | null>((resolve, reject) => {
+        const unsubscribe = onChatLive(event => {
+          if ((event.type !== 'done' && event.type !== 'error') || event.chatId !== id) return
+          setImmediate(() => {
+            if (isStreaming(id)) return
+            unsubscribe()
+            if (event.type === 'error') reject(new Error(event.error))
+            else resolve(event.chat.messages.length >= steered.messages.length ? event.chat : null)
+          })
+        })
+      })
+      return { done }
+    }
+    const turn = sendTurn(id, message)
+    startedInApp(id, turn.then(({ told }) => told))
+    return turn
+  }, () => isStreaming(chatId))
+  voiceChats.set(chatId, coordinator)
+  return coordinator
+}
+
+function voiceContext(chat: Chat): string {
+  return JSON.stringify({ title: chat.title, agent: chat.agent ?? 'grok', working: isStreaming(chat.id),
+    recent: chat.messages.slice(-2).map(({ role, content }) => ({ role, text: content.slice(-1200) })) })
+}
+
 function emit(event: ChatEvent): void {
+  if ('chatId' in event) voiceChats.get(event.chatId)?.activity(event)
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send('chat:event', event)
   }
@@ -412,6 +451,20 @@ export function registerIpc(show: () => boolean): void {
     closeSession,
     closeSessionIfIdle
   })
+  const mobileChat = app.commandLine.getSwitchValue('mobile-chat')
+  const digest = app.commandLine.getSwitchValue('mobile-key-sha256')
+  if (/^[a-f0-9-]{36}$/i.test(mobileChat) && /^[a-f0-9]{64}$/.test(digest)) {
+    void getChat(mobileChat).then((chat) => {
+      const server = mobileVoice(chat.title, digest, {
+        connect: async (receive, id, offer, coordinator) =>
+          connectVoice(receive, id, offer, coordinator, voiceContext(await getChat(chat.id))),
+        call: voiceCall, coordinator: coordinatorFor(chat.id)
+      })
+      server.on('error', () => console.error('Mobile voice could not listen on localhost:47831'))
+      server.listen(47831, '127.0.0.1')
+      app.once('before-quit', () => server.close())
+    }).catch(() => console.error('Mobile voice chat unavailable'))
+  }
   startActivityBridge()
   startBuiltinAgentsBridge()
   startBackgroundTasksBridge()
@@ -992,7 +1045,13 @@ export function registerIpc(show: () => boolean): void {
 
   ipcMain.handle('claude:options', (_event, model: string) => getClaudeOptions(model ?? ''))
   ipcMain.handle('codex:options', () => getCodexOptions())
-  ipcMain.handle('voice:connect', ({ sender }, id: string, sdp: string) => connectVoice(sender, id, sdp))
+  ipcMain.handle('voice:connect', async ({ sender }, id: string, sdp: string, chatId: string) => {
+    if (!chatId) throw new Error('Open a chat before starting voice.')
+    const chat = await getChat(chatId)
+    if (sender.isDestroyed()) throw new Error('Voice window closed')
+    return connectVoice(sender, id, sdp, coordinatorFor(chat.id), voiceContext(chat))
+  })
+  ipcMain.on('voice:forward', ({ sender }, id: string, generation: number) => voiceCall(sender, id)?.forward(generation))
   ipcMain.on('voice:ack', ({ sender }, id: string, callId: string, accepted: boolean) =>
     voiceCall(sender, id)?.acknowledge(callId, accepted))
   ipcMain.on('voice:speak', ({ sender }, id: string, text: string) => voiceCall(sender, id)?.speak(text))

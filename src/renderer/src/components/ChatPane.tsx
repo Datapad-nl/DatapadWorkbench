@@ -2506,6 +2506,8 @@ function Composer({
     status: voiceStatus,
     error: voiceError,
     pendingTranscript,
+    fallback: voiceFallback,
+    voiceTask,
     caption: voiceCaption,
     consumeTranscript,
     toggleListen,
@@ -2941,6 +2943,11 @@ function Composer({
             status={voiceStatus}
             talking={userTalking}
             caption={voiceCaption}
+            task={voiceTask}
+            fallback={voiceFallback}
+            agent={agentName}
+            progress={streaming ? progress : ''}
+            onStop={streaming ? onStop : undefined}
             onEnd={toggleConversation}
           />
         ) : (voiceLive || voiceError) && (
