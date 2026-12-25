@@ -3,6 +3,7 @@ import { homedir } from 'os'
 import { isAbsolute, join, normalize, sep } from 'path'
 import { fileURLToPath } from 'url'
 import { mediaExtension } from '../shared/media'
+import { localLinkSrc } from '../shared/fileView'
 
 function inside(root: string, target: string): boolean {
   const base = root.endsWith(sep) ? root : root + sep
@@ -64,5 +65,6 @@ export function resolveRootFile(
 }
 
 export function resolveMediaFile(roots: string[], rawSrc: string): string | null {
-  return resolveRootFile(roots, rawSrc, (file) => Boolean(mediaExtension(file)))?.file ?? null
+  const src = localLinkSrc(rawSrc) ?? rawSrc
+  return resolveRootFile(roots, src, (file) => Boolean(mediaExtension(file)))?.file ?? null
 }

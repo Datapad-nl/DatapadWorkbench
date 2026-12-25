@@ -2,6 +2,8 @@ import { net, protocol, shell } from 'electron'
 import { pathToFileURL } from 'url'
 import { chatMediaRoots } from './store'
 import { resolveMediaFile } from './mediaFiles'
+import { isVideoSrc } from '../shared/media'
+import { videoResponse } from './videoResponse'
 
 export const MEDIA_SCHEME = 'workbench-media'
 
@@ -42,6 +44,7 @@ export function attachMediaProtocol(): void {
     }
     const file = resolveMediaFile(await chatMediaRoots(chatId), src)
     if (!file) return new Response('Not found', { status: 404 })
+    if (isVideoSrc(file)) return videoResponse(file, request)
     return net.fetch(pathToFileURL(file).href)
   })
 }

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseFileViewUrl } from '../shared/fileView'
 import { resolveMediaFile, resolveRootFile } from './mediaFiles'
+import { videoResponse } from './videoResponse'
 
 let base = ''
 let root = ''
@@ -102,6 +103,25 @@ describe('resolveRootFile', () => {
 })
 
 describe('resolveMediaFile', () => {
+  it('streams requested bytes of a linked MP4 inside the project', async () => {
+    const file = join(root, 'demo clip.mp4')
+    writeFileSync(file, '0123456789')
+    expect(resolveMediaFile([root], 'demo%20clip.mp4#t=1')).toBe(file)
+    const fetchVideo = (range?: string) =>
+      videoResponse(file, new Request('https://example.test/', { headers: range ? { range } : {} }))
+    const full = await fetchVideo()
+    expect(full.status).toBe(200)
+    expect(full.headers.get('content-type')).toBe('video/mp4')
+    expect(await full.text()).toBe('0123456789')
+    for (const [range, bytes] of [['2-4', '234'], ['8-', '89'], ['-2', '89'], ['8-99', '89']]) {
+      const response = await fetchVideo('bytes=' + range)
+      expect(response.status).toBe(206)
+      expect(response.headers.get('content-range')).toBe(`bytes ${bytes[0]}-${bytes.at(-1)}/10`)
+      expect(await response.text()).toBe(bytes)
+    }
+    expect((await fetchVideo('bytes=10-')).status).toBe(416)
+  })
+
   it('still takes only media', () => {
     expect(resolveMediaFile([root], 'docs/shot.png')).toBe(join(root, 'docs', 'shot.png'))
     expect(resolveMediaFile([root], 'docs/design/flow-platform.md')).toBeNull()
