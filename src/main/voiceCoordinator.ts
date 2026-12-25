@@ -1,5 +1,5 @@
 import type { Chat, ChatEvent, CodexVoiceEvent, VoiceTask } from '../shared/types'
-import { replySteps } from '../shared/steps'
+import { plainReply, replySteps } from '../shared/steps'
 import { voiceActionMessage } from '../shared/voiceAction'
 
 type VoiceCall = {
@@ -64,7 +64,7 @@ export function voiceCoordinator(chatId: string, send: Send, busy = () => false)
       // Steering can merge several requests into one final reply.
       if (latest !== task.id) return
       const last = saved?.messages.at(-1)
-      const result = last?.role === 'assistant' && !last.fromBot ? replySteps(last.content).at(-1) : ''
+      const result = last?.role === 'assistant' && !last.fromBot ? plainReply(replySteps(last.content).at(-1) ?? '') : ''
       if (!result) throw new Error('Missing reply')
       const stopped = result === '(stopped)' || result === '(interrupted to steer)'
       publish({ ...task, phase: stopped ? 'stopped' : 'completed' })

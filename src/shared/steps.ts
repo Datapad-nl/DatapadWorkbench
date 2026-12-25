@@ -14,7 +14,20 @@ export function replySteps(text: string): string[] {
     .filter(Boolean)
 }
 
-/** The reply as plain markdown, for copying, speaking, searching and prompts. */
+/** The block a `show_visual` call leaves in a reply. Global, so only for `match` and `replace`, which keep no position. */
+export const VISUAL_BLOCK = /```visual\n([\s\S]*?)\n```/g
+
+function visualLabel(json: string): string {
+  try {
+    const { title } = JSON.parse(json) as { title?: unknown }
+    return typeof title === 'string' && title ? `[Visual: ${title}]` : '[Visual]'
+  } catch {
+    return '[Visual]'
+  }
+}
+
+/** The reply as plain markdown, for copying, speaking, searching and prompts. A visual is named by its title. */
 export function plainReply(text: string): string {
-  return text.includes('<!--step-->') ? replySteps(text).join('\n\n') : text
+  const joined = text.includes(STEP_SPLIT) ? replySteps(text).join('\n\n') : text
+  return joined.replace(VISUAL_BLOCK, (_block, json: string) => visualLabel(json))
 }

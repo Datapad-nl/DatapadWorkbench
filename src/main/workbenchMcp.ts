@@ -43,6 +43,7 @@ import { linkPr, prStatus, unlinkCallerPr } from './pullRequests'
 import { cancelSecret, requestSecret, waitForSecret } from './secretTools'
 import { designPdf, validateDesign } from './design'
 import { getChat, saveAttachment } from './store'
+import { showVisual } from './visuals'
 import {
   BOT_RUN_TOOLS,
   BROWSER_TOOLS,
@@ -123,8 +124,9 @@ async function workbenchTool(name: string, args: Args, from: string, signal: Abo
     return { path, system, warnings }
   }
   if (name === 'show_visual') {
-    // The app picks the HTML up from the tool call itself and draws it in the chat.
-    if (!String(args.html ?? '').trim()) throw new Error('Pass the HTML to show.')
+    const html = str(args.html)
+    if (!html?.trim()) throw new Error('Pass the HTML to show.')
+    await showVisual(from, html, str(args.title))
     return { shown: true }
   }
   if (name === 'delegate') return delegate(delegateTask({ ...args, from }), signal)

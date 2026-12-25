@@ -5,7 +5,7 @@ import type { TelegramStatus } from '../shared/channels'
 import type { Bot, PermissionRequest, Project, ShownIn, UserQuestion, UserQuestionRequest } from '../shared/types'
 import { normalizeHexColor } from '../shared/projectColor'
 import { splitBotMentions } from '../shared/botMentions'
-import { replySteps } from '../shared/steps'
+import { plainReply, replySteps } from '../shared/steps'
 import { getBot, listBots } from './bots'
 import { botChat, chatRunning, emitChat, isBotsOwn, send } from './chatTools'
 import { onPermissionPrompt, onPermissionSettled, resolvePermission } from './permissions'
@@ -992,7 +992,7 @@ async function sendToProject(place: Place, topic: Target & { kind: 'project' }, 
   done.then(
     (saved) => {
       const reply = saved?.messages.at(-1)
-      const answer = reply?.role === 'assistant' ? replySteps(reply.content).at(-1) : undefined
+      const answer = reply?.role === 'assistant' ? plainReply(replySteps(reply.content).at(-1) ?? '') : undefined
       if (answer) return deliverReply(place, answer)
       return deliver(place, 'Finished.').then(() => undefined)
     },

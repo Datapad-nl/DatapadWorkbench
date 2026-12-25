@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { chatAgentLabel, normalizeChatAgent, type Chat, type ChatSummary, type Message } from '../../../shared/types'
 import type { BackgroundTask } from '../../../shared/backgroundTasks'
 import type { BuiltinAgent } from '../../../shared/builtinAgents'
-import { replySteps } from '../../../shared/steps'
+import { plainReply, replySteps } from '../../../shared/steps'
 import { useChatsProgress } from '../progress'
 import { WORKER_STATE_LABEL, builtinAgentState, workerState, workersSummary, type WorkerState } from '../subagents'
 import { useStreamStatuses, useStreams, useWorkspace } from '../workspace'
@@ -279,7 +279,7 @@ function WorkerRow({
         : state === 'error'
           ? error || 'The run failed'
           : state === 'reported' && last?.role === 'assistant'
-            ? clip(replySteps(last.content).at(-1) ?? '', 160)
+            ? clip(plainReply(replySteps(last.content).at(-1) ?? ''), 160)
             : WORKER_STATE_LABEL[state]
   return (
     <li className="border-t border-line py-2 first:border-t-0" data-testid="subagent-row">

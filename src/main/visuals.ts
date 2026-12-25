@@ -3,7 +3,6 @@ import { randomUUID } from "crypto";
 import { mkdirSync, writeFileSync } from "fs";
 import { readFile } from "fs/promises";
 import { join } from "path";
-import type { SessionUpdate } from "./acp";
 
 /** Pages an agent drew with `show_visual`, served to sandboxed frames in the chat. */
 export const VISUAL_SCHEME = "workbench-visual";
@@ -18,7 +17,8 @@ const VISUAL_CSP = [
 ].join("; ");
 
 // Reports the page height so the chat can size the frame to fit.
-const SIZER = `<script>(function(){function send(){parent.postMessage({type:'workbench-visual-height',height:Math.ceil(document.documentElement.scrollHeight)},'*')}new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);send()})()</script>`;
+// A page taller than the frame by the same amount after a resize is sized from the frame (100vh): growing it more never ends.
+const SIZER = `<script>(function(){var seen=0,over=0;function send(){var height=Math.ceil(document.documentElement.scrollHeight),extra=height-innerHeight;if(extra>0&&extra===over&&innerHeight!==seen)return;seen=innerHeight;over=extra;parent.postMessage({type:'workbench-visual-height',height:height},'*')}new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);send()})()</script>`;
 
 const ID = /^[0-9a-f-]{36}$/;
 
@@ -63,17 +63,17 @@ export function attachVisualProtocol(): void {
   });
 }
 
-/** A `show_visual` call with its HTML, from either agent's naming of the browser MCP tool. */
-export function visualFromUpdate(
-  update: SessionUpdate["update"],
-): { html: string; title?: string } | null {
-  const named = [update.name, update.title].some((value) =>
-    /show[_ ]visual/i.test(value ?? ""),
-  );
-  if (!named) return null;
-  const input = update.rawInput;
-  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const { html, title } = input as { html?: unknown; title?: unknown };
-  if (typeof html !== "string" || !html.trim()) return null;
-  return { html, title: typeof title === "string" ? title : undefined };
+type Presenter = (chatId: string, html: string, title?: string) => Promise<void>;
+
+let presenter: Presenter | null = null;
+
+// Handed over by grok.ts, which owns the turns: importing it from the MCP server would close an import cycle.
+export function registerVisualPresenter(present: Presenter): void {
+  presenter = present;
+}
+
+/** Put a page an agent drew into its chat. Resolves once the page is in. */
+export async function showVisual(chatId: string, html: string, title?: string): Promise<void> {
+  if (!presenter) throw new Error("Visuals are not ready yet.");
+  await presenter(chatId, html, title);
 }

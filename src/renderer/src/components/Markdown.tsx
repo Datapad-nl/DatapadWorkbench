@@ -96,7 +96,8 @@ function VisualFrame({ id, title }: Visual): React.JSX.Element {
         src={`workbench-visual://v/${id}`}
         sandbox="allow-scripts"
         title={title || 'Visual'}
-        style={{ height }}
+        // The page's height plus the 1px borders, or the page would always scroll by 2px.
+        style={{ height: height + 2 }}
         className="block w-full rounded-lg border border-line bg-white"
       />
       {title ? <figcaption className="mt-1 text-[12.5px] text-muted">{title}</figcaption> : null}

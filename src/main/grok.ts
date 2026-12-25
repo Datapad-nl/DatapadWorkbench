@@ -109,7 +109,7 @@ import {
   workbenchModelFor
 } from './store'
 import { chatAgentName } from './providers'
-import { saveVisual, visualFromUpdate } from './visuals'
+import { registerVisualPresenter, saveVisual } from './visuals'
 import { sdkSignal, selfTurnAction, type SelfTurnSignal } from './selfTurn'
 import { STEP_BREAK, plainReply } from '../shared/steps'
 
@@ -182,6 +182,8 @@ type Turn = {
   draft: string
   /** A tool ran since the last text, so the next text starts a new step. */
   stepBreak: boolean
+  /** The reply is being saved, so nothing can be added to it any more. */
+  closing: boolean
   pendingDelta: string
   flushTimer: ReturnType<typeof setTimeout> | null
   killTimer: ReturnType<typeof setTimeout> | null
@@ -419,7 +421,6 @@ onSessionUpdate((event) => {
     }
     if (chatId) void snapshotTouched(chatId, event.update)
     if (event.update.sessionUpdate === 'tool_call' && !fromSubagent(event.update)) outputTurn(event.sessionId)
-    showVisual(event.sessionId, event.update)
     const turn = sessionTurns.get(event.sessionId)
     if (turn?.draft.trim()) turn.stepBreak = true
     return
@@ -487,6 +488,7 @@ async function endSelfTurn(turn: Turn): Promise<void> {
   if (!sessionId || sessionTurns.get(sessionId) !== turn) return
   // From here its output is dropped, and a second end signal finds no turn.
   sessionTurns.delete(sessionId)
+  turn.closing = true
   flushDelta(turn)
   const draft = turn.draft.trim()
   let replied = false
@@ -513,18 +515,29 @@ onSdkMessage((sessionId, message) => {
   selfTurnStep(sessionId, signal)
 })
 
-const shownVisuals = new Set<string>()
-
 /** Put a `show_visual` page into the reply as a block the chat renders in a frame. */
-function showVisual(sessionId: string, update: SessionUpdate['update']): void {
-  const turn = sessionTurns.get(sessionId)
-  const key = `${sessionId}:${update.toolCallId ?? ''}`
-  if (!turn || !update.toolCallId || shownVisuals.has(key)) return
-  const visual = visualFromUpdate(update)
-  if (!visual) return
-  shownVisuals.add(key)
-  pushDelta(turn, saveVisual(visual.html, visual.title))
-}
+registerVisualPresenter(async (chatId, html, title) => {
+  const checkOpen = (): void => {
+    if (turns.get(chatId)?.cancelled) throw new Error('This turn was stopped, so the visual was not shown.')
+    if (rewinding.has(chatId)) throw new Error('This chat is rewinding, so the visual was not shown.')
+  }
+  checkOpen()
+  const turn = turns.get(chatId)
+  if (turn && !turn.closing) {
+    pushDelta(turn, saveVisual(html, title))
+    return
+  }
+  if (turn) await turn.ended
+  // No reply to put it in, for example from a background subagent: it becomes a message of its own.
+  const loaded = await getChat(chatId)
+  const chat = await mutateChat(chatId, (latest) => {
+    checkOpen()
+    // An imported chat reads its history from the agent's session file until it is saved here.
+    if (latest.messages.length === 0) latest.messages = loaded.messages
+    latest.messages.push({ id: id(), role: 'assistant', content: saveVisual(html, title).trim(), createdAt: now() })
+  })
+  emitLive({ type: 'chat', chatId, chat })
+})
 
 /** Add reply text to a turn. The window gets it in batches, tagged with the turn. */
 function pushDelta(turn: Turn, text: string): void {
@@ -572,6 +585,7 @@ function reserveTurn(chatId: string): Turn {
     steered: false,
     draft: '',
     stepBreak: false,
+    closing: false,
     pendingDelta: '',
     flushTimer: null,
     killTimer: null,
@@ -614,10 +628,6 @@ function releaseTurn(turn: Turn): void {
   turn.killTimer = null
   // A verdict given early answers this turn's plan only.
   clearQueuedExitPlanVerdict(turn.chatId)
-  if (turn.sessionId) {
-    const prefix = `${turn.sessionId}:`
-    for (const key of [...shownVisuals]) if (key.startsWith(prefix)) shownVisuals.delete(key)
-  }
   turn.signalEnd()
 }
 
@@ -1393,6 +1403,7 @@ async function promptTurn(turn: Turn, followUp?: FollowUp): Promise<Chat | null>
 }
 
 async function saveReply(turn: Turn, content: string): Promise<Chat | null> {
+  turn.closing = true
   const sessionId = turn.sessionId
   // A stopped turn may finish after a rewind dropped its session. Keep it dropped.
   // A steered turn keeps it: the steer continues in the same session.

@@ -241,7 +241,7 @@ import { ensureNotetaker, runLiveInstruction, runMeetingNotes } from './meetingN
 import { joinMeeting } from './meetingJoin'
 import { startRecording } from './meetingRecorder'
 import type { CalendarProvider } from '../shared/notetaker'
-import { replySteps } from '../shared/steps'
+import { plainReply, replySteps } from '../shared/steps'
 import {
   checkoutGit,
   chatWorkingDir,
@@ -369,7 +369,7 @@ function noticeForBot(bot: Bot, chatId: string, text: string): void {
 /** A finished turn: a reply in a bot's own chat is a new message there, any other chat gets its notice. */
 async function noticeForReply(chat: Chat): Promise<void> {
   const reply = chat.messages.at(-1)
-  const answer = reply?.role === 'assistant' ? replySteps(reply.content).at(-1) : undefined
+  const answer = reply?.role === 'assistant' ? plainReply(replySteps(reply.content).at(-1) ?? '') : undefined
   const bot = chat.botId ? await getBot(chat.botId).catch(() => null) : null
   if (bot && bot.chatId === chat.id) {
     if (answer) await botMessage(bot.id, chat.id, answer)

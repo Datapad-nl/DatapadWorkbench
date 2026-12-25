@@ -6,6 +6,7 @@ const fake = vi.hoisted(() => ({
   calls: [] as Array<[string, unknown]>,
   delegateDone: false,
   inMeeting: false,
+  visualError: '',
   chat: { botId: undefined as string | undefined, projectId: 'p', replyTo: undefined as string | undefined }
 }))
 vi.mock('./store', () => ({
@@ -28,6 +29,12 @@ vi.mock('./browserDrive', () => ({
   }
 }))
 vi.mock('./youtube', () => ({}))
+vi.mock('./visuals', () => ({
+  showVisual: async (...args: unknown[]) => {
+    fake.calls.push(['show_visual', args])
+    if (fake.visualError) throw new Error(fake.visualError)
+  }
+}))
 vi.mock('./pullRequests', () => ({}))
 vi.mock('./secretTools', () => ({}))
 vi.mock('./chatTools', () => ({
@@ -101,6 +108,7 @@ beforeEach(() => {
   fake.calls.length = 0
   fake.delegateDone = false
   fake.inMeeting = false
+  fake.visualError = ''
   fake.chat = { botId: undefined, projectId: 'p', replyTo: undefined }
 })
 
@@ -139,6 +147,23 @@ describe('Workbench MCP over HTTP', () => {
     }
     expect(browser.result.tools.map((tool) => tool.name)).toContain('navigate')
     expect(browser.result.tools.map((tool) => tool.name)).not.toContain('delegate')
+  })
+
+  it('draws a visual in the calling chat, and says so only once it is in', async () => {
+    const show = async (args: unknown): Promise<unknown> => {
+      const params = { name: 'show_visual', arguments: args }
+      const [message] = await events(await post('workbench', { jsonrpc: '2.0', id: 40, method: 'tools/call', params }))
+      return (message as { result: unknown }).result
+    }
+    expect(await show({ html: '<p>Hi</p>', title: 'Sales' })).toEqual({ content: [{ type: 'text', text: 'Shown in the chat.' }] })
+    expect(fake.calls).toEqual([['show_visual', ['chat-1', '<p>Hi</p>', 'Sales']]])
+
+    fake.calls.length = 0
+    for (const html of ['', '  ', undefined, 5]) expect(await show({ html })).toMatchObject({ isError: true })
+    expect(fake.calls).toEqual([])
+
+    fake.visualError = 'This turn was stopped.'
+    expect(await show({ html: '<p>Hi</p>' })).toEqual({ content: [{ type: 'text', text: 'This turn was stopped.' }], isError: true })
   })
 
   it("lists notify and follow_up only in a bot's own chats", async () => {

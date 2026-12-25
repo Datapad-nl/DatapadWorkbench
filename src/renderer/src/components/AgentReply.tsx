@@ -1,11 +1,10 @@
 import { memo, useState } from 'react'
-import { replySteps } from '../../../shared/steps'
+import { VISUAL_BLOCK, replySteps } from '../../../shared/steps'
 import { Icon } from './icons'
 import { Markdown } from './Markdown'
 
 /** Steps left in view while a run is live; earlier ones fold away. */
 const LIVE_STEPS = 3
-const VISUAL_BLOCK = /```visual\n[\s\S]*?\n```/g
 
 /**
  * An agent reply. The notes the agent wrote between tool calls show as a compact
