@@ -572,7 +572,7 @@ export async function claudeModelFor(chatId: string | undefined): Promise<string
   const chat = chatId ? await readChat(chatId) : null
   // A bot's chats follow the model on its page.
   const bot = chat?.botId ? await getBot(chat.botId).catch(() => null) : null
-  return bot?.model || chat?.model || (chat?.conductor && file.orchestratorModel) || file.claudeModel || ''
+  return (bot?.agent === 'claude' ? bot.model : '') || chat?.model || (chat?.conductor && file.orchestratorModel) || file.claudeModel || ''
 }
 
 /** The Codex model a chat runs on: its bot's, else its own, else '' for Codex's default. */
@@ -611,7 +611,8 @@ export async function workbenchModelChoice(chatId: string | undefined): Promise<
   const listed = (file.providers ?? []).flatMap((provider) =>
     provider.models.map((model) => providerModelKey(provider.id, model.id))
   )
-  const picked = [bot?.agent === 'workbench' ? bot.model : '', chat?.model, file.model].find((model) => model?.startsWith('wb-'))
+  // A schedule can explicitly target another provider on the same agent.
+  const picked = [chat?.schedule && chat.model, bot?.agent === 'workbench' ? bot.model : '', chat?.model, file.model].find((model) => model?.startsWith('wb-'))
   if (picked) return listed.includes(picked) ? { model: picked, removed: false } : { model: '', removed: true }
   return { model: listed[0] ?? '', removed: false }
 }

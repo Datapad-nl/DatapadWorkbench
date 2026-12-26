@@ -29,6 +29,7 @@ import {
   setThemeId,
   updateSettings,
   workbenchModelChoice,
+  claudeModelFor,
   workbenchModelFor
 } from './store'
 import { getBot } from './bots'
@@ -213,6 +214,17 @@ describe('provider models from before the app\'s own agent', () => {
   ]
   const chat = (id: string, fields: Record<string, unknown>): void =>
     writeFileSync(join(chats, `${id}.json`), JSON.stringify({ ...JSON.parse(chatJson(id, id, '2026-01-01T00:00:00.000Z')), ...fields }))
+
+  it('resolves a schedule independently when its bot uses another agent or provider model', async () => {
+    writeFileSync(settings(), JSON.stringify({ claudeModel: 'sonnet', providers }))
+    const bot = { id: 'b1', name: 'Scout', agent: 'workbench', model: 'wb-or-c', instructions: '', allowedTools: [], avatar: null }
+    writeFileSync(join(stub.dir, 'workbench', 'bots.json'), JSON.stringify({ bots: [bot] }))
+    const schedule = { prompt: 'Check email', cron: '*/15 * * * *', nextRunAt: null }
+    chat('watch', { botId: bot.id, agent: 'claude', schedule })
+    expect(await claudeModelFor('watch')).toBe('sonnet')
+    chat('other', { botId: bot.id, agent: 'workbench', model: 'wb-or-a-b', schedule })
+    expect(await workbenchModelFor('other')).toBe('wb-or-a-b')
+  })
 
   it('reads a Grok chat, bot or Settings on a wb- model as on the app\'s own agent', async () => {
     chat('a', { agent: 'grok', model: 'wb-or-a-b' })

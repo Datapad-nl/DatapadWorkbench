@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { nextCronRun } from '../../../shared/cron'
-import type { Bot } from '../../../shared/types'
+import { chatProviderChoices, chatProviderOf, normalizeChatAgent, providerModelKey, type Bot } from '../../../shared/types'
 import { useWorkspace } from '../workspace'
 
 type Draft = { prompt: string; repeats: boolean; cron: string; at: string }
@@ -27,7 +27,9 @@ function cronPreview(cron: string): string {
 
 /** The bot's scheduled tasks. Each runs in a chat of its own, which keeps every run's answer. */
 export function BotSchedules({ bot }: { bot: Bot }): React.JSX.Element {
-  const { chats, openChat } = useWorkspace()
+  const { chats, openChat, settings, setChatAgent } = useWorkspace()
+  const providers = settings?.providers ?? []
+  const choices = chatProviderChoices(providers)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -186,6 +188,12 @@ export function BotSchedules({ bot }: { bot: Bot }): React.JSX.Element {
 
       {scheduled.map((chat) => {
         const schedule = chat.schedule!
+        const agent = normalizeChatAgent(chat.agent, chat.model)
+        const selected = chatProviderOf(
+          agent,
+          chat.model || (bot.agent === agent && bot.model) || settings?.model || '',
+          providers
+        )
         const editingBeat = schedule.heartbeat && beat?.chatId === chat.id ? beat : null
         return (
           <div
@@ -247,6 +255,27 @@ export function BotSchedules({ bot }: { bot: Bot }): React.JSX.Element {
                   {schedule.lastRunAt && ` · last ${new Date(schedule.lastRunAt).toLocaleString()}`}
                 </div>
               )}
+              <label className="mt-1.5 flex items-center gap-2 text-[11.5px] text-muted">
+                Agent
+                <select
+                  data-testid="bot-schedule-agent"
+                  className="min-w-0 rounded-md border border-line bg-canvas px-2 py-1 text-ink hover:border-line-strong focus:border-accent disabled:opacity-50"
+                  value={selected.key}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const choice = choices.find((item) => item.key === event.target.value)
+                    if (!choice) return
+                    const provider = choice.provider
+                    const model = provider ? providerModelKey(provider.id, provider.models[0].id) : undefined
+                    void run(() => setChatAgent(chat.id, choice.agent, model), 'Could not change the schedule agent')
+                  }}
+                >
+                  {selected.key === 'workbench' && <option disabled value={selected.key}>{selected.name}</option>}
+                  {choices.map((choice) => (
+                    <option key={choice.key} value={choice.key}>{choice.name}</option>
+                  ))}
+                </select>
+              </label>
             </div>
             {schedule.heartbeat && !editingBeat && (
               <button
