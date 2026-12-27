@@ -4,7 +4,7 @@ import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseFileViewUrl } from '../shared/fileView'
-import { resolveMediaFile, resolveRootFile } from './mediaFiles'
+import { codexImageRoot, resolveMediaFile, resolveRootFile } from './mediaFiles'
 import { videoResponse } from './videoResponse'
 
 let base = ''
@@ -103,6 +103,26 @@ describe('resolveRootFile', () => {
 })
 
 describe('resolveMediaFile', () => {
+  it('loads a Codex render only from its own session and rejects redirected folders and files', () => {
+    const id = '01234567-89ab-cdef-0123-456789abcdef'
+    const dir = join(base, 'generated_images', id)
+    mkdirSync(dir, { recursive: true })
+    const png = join(dir, 'exec-render.png')
+    writeFileSync(png, 'png')
+    const other = id.replace('0', '1')
+    symlinkSync(outside, join(base, 'generated_images', other))
+    const foreign = join(outside, 'other.png')
+    writeFileSync(foreign, 'png')
+    symlinkSync(foreign, join(dir, 'escape.png'))
+    expect(codexImageRoot(other, base)).toBeNull()
+    expect(codexImageRoot('../outside', base)).toBeNull()
+    expect(resolveMediaFile([root], png)).toBeNull()
+    const roots = [root, codexImageRoot(id, base)!]
+    expect(resolveMediaFile(roots, png)).toBe(png)
+    expect(resolveMediaFile(roots, foreign)).toBeNull()
+    expect(resolveMediaFile(roots, join(dir, 'escape.png'))).toBeNull()
+  })
+
   it('streams requested bytes of a linked MP4 inside the project', async () => {
     const file = join(root, 'demo clip.mp4')
     writeFileSync(file, '0123456789')

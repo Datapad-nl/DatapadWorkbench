@@ -713,6 +713,21 @@ describe('conductor chats', () => {
     expect((created?.params.systemPrompt as { content: Array<{ text: string }> }).content[0].text).not.toContain('wb-openrouter')
   })
 
+  it('asks before a Codex Sound download even in Accept mode', async () => {
+    const sessionId = await newSession('/project', null, 'codex', 'music')
+    bindPermissionSession(sessionId, 'music', 'accept')
+    const options = [
+      { optionId: 'yes', kind: 'allow_once', name: 'Allow' },
+      { optionId: 'no', kind: 'reject_once', name: 'Reject' }
+    ]
+    const toolCall = { toolCallId: 'audio', kind: 'execute', title: 'Download Sound audio', rawInput: { command: 'WORKBENCH_SOUND_DOWNLOAD=1 python3 save.py' } }
+    fake.procs[0].stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: 803, method: 'session/request_permission', params: { sessionId, options, toolCall }
+    }) + '\n')
+    await vi.waitFor(() => expect(pendingPermissionRequests()[0]).toMatchObject({ chatId: 'music' }))
+    expect(fake.procs[0].replies).toHaveLength(0)
+  })
+
   it("refuses a conductor's own file edits, even when its mode lets edits through", async () => {
     fake.conductors.add('boss')
     const sessionId = await newSession('/project', null, 'grok', 'boss')
@@ -1083,6 +1098,9 @@ describe('Codex', () => {
     const created = codex.calls.find((call) => call.method === 'session/new')
     expect((created?.params.systemPrompt as { mode: string }).mode).toBe('append')
     expect(promptOf(created)).toContain('browser rule')
+    expect(promptOf(created)).toContain('![description](<absolute file path>)')
+    expect(promptOf(created)).toContain('WORKBENCH_SOUND_DOWNLOAD=1')
+    expect(promptOf(created)).toContain('require_escalated')
     const names = (created?.params.mcpServers as Array<{ name: string }>).map((server) => server.name)
     expect(names).toContain('github')
     expect(names).not.toContain('old')

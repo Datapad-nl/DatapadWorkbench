@@ -18,6 +18,18 @@ function real(path: string): string | null {
   }
 }
 
+export function codexImageRoot(
+  sessionId: string,
+  home = process.env.CODEX_HOME || join(homedir(), '.codex')
+): string | null {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sessionId)) return null
+  const base = real(home)
+  if (!base) return null
+  const dir = join(base, 'generated_images', sessionId)
+  // Neither the generated_images directory nor its session folder may redirect to another root.
+  return real(dir) === dir ? dir : null
+}
+
 function candidatesFor(roots: string[], src: string): string[] {
   if (src.startsWith('file:')) {
     try {

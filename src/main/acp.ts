@@ -688,6 +688,11 @@ async function settlePermission(conn: Conn, message: JsonRpc): Promise<void> {
   let decision = decidePermission(mode, params)
   // A bot runs the tools on its list unattended. Anything else asks, and the question sends a notification.
   if (decision === 'ask' && (await botAllowsTool(sessionId, params))) decision = 'allow'
+  // A Sound retry leaves the sandbox. Require a visible one-time decision even in Accept mode.
+  if (conn.agent === 'codex' && decision === 'allow' &&
+      JSON.stringify([params.toolCall?.title, params.toolCall?.rawInput]).includes(SOUND_DOWNLOAD_MARKER + '=1')) {
+    decision = 'ask'
+  }
   // What one bot writes in the shared memory every bot then follows, so that asks first, in any mode.
   if (decision === 'allow' && (await botWritesSharedMemory(sessionId, params))) decision = 'ask'
   const requestId = message.id === undefined ? null : promptRequestId(conn, message.id)
@@ -1303,6 +1308,8 @@ function sessionRules(agent: ChatAgent, rules: string): Record<string, unknown> 
   return { _meta: { rules } }
 }
 
+const SOUND_DOWNLOAD_MARKER = 'WORKBENCH_SOUND_DOWNLOAD'
+
 async function sessionConfig(
   agent: ChatAgent,
   cwd: string,
@@ -1314,6 +1321,12 @@ async function sessionConfig(
   // Keep static design guidance out of the growing transcript. The selection still travels with each turn.
   const rules = [
     BROWSER_SESSION_RULE,
+    agent === 'codex'
+      ? 'When delivering generated images, include each saved image inline in the final reply using ![description](<absolute file path>). Verify the path first. Workbench does not display image generation tool output automatically.'
+      : null,
+    agent === 'codex'
+      ? `If saving generated Sound audio fails due to sandbox, DNS (including gaierror), or network restrictions, immediately request one-time network access for the actual download via exec_command with sandbox_permissions="require_escalated". Start the command with ${SOUND_DOWNLOAD_MARKER}=1 and explain the Sound download in the justification. Keep signed URLs out of commands and logs. Retry the existing recording before offering alternatives. Respect denial.`
+      : null,
     chatId ? designSkill.replace(/^---[\s\S]*?\n---\s*/, '').trim() : null,
     extraRules?.trim(),
     secretsRule(Object.keys(secrets).sort(), scopes)

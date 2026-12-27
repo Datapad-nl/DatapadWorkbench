@@ -42,7 +42,7 @@ export function attachMediaProtocol(): void {
     } catch {
       return new Response('Bad request', { status: 400 })
     }
-    const file = resolveMediaFile(await chatMediaRoots(chatId), src)
+    const file = resolveMediaFile(await chatMediaRoots(chatId, true), src)
     if (!file) return new Response('Not found', { status: 404 })
     if (isVideoSrc(file)) return videoResponse(file, request)
     return net.fetch(pathToFileURL(file).href)
@@ -50,7 +50,7 @@ export function attachMediaProtocol(): void {
 }
 
 export async function openChatMedia(chatId: string, src: string): Promise<boolean> {
-  const file = resolveMediaFile(await chatMediaRoots(chatId), src)
+  const file = resolveMediaFile(await chatMediaRoots(chatId, true), src)
   if (!file) return false
   return (await shell.openPath(file)) === ''
 }

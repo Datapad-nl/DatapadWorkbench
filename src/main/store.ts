@@ -2,6 +2,7 @@ import { normalizeMaxSubagents } from '../shared/conductor'
 import { app, safeStorage } from 'electron'
 import { mkdir, readdir, rm, stat, writeFile } from 'fs/promises'
 import { join, normalize } from 'path'
+import { codexImageRoot } from './mediaFiles'
 import { type McpServers, parseMcpServers } from '../shared/mcp'
 import { normalizeHexColor, pickProjectColor } from '../shared/projectColor'
 import { plainReply } from '../shared/steps'
@@ -796,7 +797,7 @@ async function readChat(chatId: string): Promise<Chat | null> {
   return chat
 }
 
-export async function chatMediaRoots(chatId: string): Promise<string[]> {
+export async function chatMediaRoots(chatId: string, includeGeneratedImages = false): Promise<string[]> {
   const chat = await readChat(chatId)
   if (!chat) return []
   const roots: string[] = []
@@ -804,6 +805,10 @@ export async function chatMediaRoots(chatId: string): Promise<string[]> {
   if (chat.botId) roots.push(botFolder(chat.botId))
   const project = (await loadProjects()).find((item) => item.id === chat.projectId)
   if (project?.path) roots.push(project.path)
+  if (includeGeneratedImages && chat.grokSessionId && normalizeChatAgent(chat.agent) === 'codex') {
+    const dir = codexImageRoot(chat.grokSessionId)
+    if (dir) roots.push(dir)
+  }
   if (chat.grokSessionId && normalizeChatAgent(chat.agent) === 'grok') {
     const dir = findGrokSessionDir(chat.grokSessionId)
     if (dir) roots.push(dir)
