@@ -15,6 +15,7 @@ import type {
   Project
 } from '../shared/types'
 import { askOnce } from './askOnce'
+import { reportVaultError } from './activity'
 import { listBots, notetakerVaultPath } from './bots'
 import { buildOrientation, listIndexedFiles, syncIndex, type IndexedFile } from './codegraph'
 import {
@@ -129,7 +130,7 @@ type Layout = {
   loose: Map<string, string[]>
 }
 /** Imports between modules, by importing module then imported one. */
-type ModuleLinks = { uses: Map<string, Map<string, number>> }
+type ModuleLinks = { uses: Map<string, Map<string, number>>; hashes: Map<string, string> }
 
 function posix(path: string): string {
   return path.split(/[\\/]/).join('/')
@@ -325,7 +326,7 @@ async function readVault(id: string, vault: string, skip: string | null): Promis
     path: vault,
     available: true,
     reason: 'ok',
-    error: null,
+    error: warnings.get(id) ?? null,
     nodes,
     edges
   }
@@ -615,9 +616,18 @@ function relativeImports(from: string, source: string, layout: Layout): string[]
 
 async function readModuleLinks(root: string, layout: Layout): Promise<ModuleLinks> {
   const uses = new Map<string, Map<string, number>>()
+  const hashes = new Map<string, string>()
+  for (const [area, names] of layout.loose) {
+    for (const name of names) {
+      if (!/\.(md|txt)$/i.test(name)) continue
+      const path = area + '/' + name
+      hashes.set(path, digest(await readFile(join(root, path)).catch(() => '')))
+    }
+  }
   for (const file of layout.files.values()) {
-    if (!SCRIPT_LANGUAGES.has(file.language)) continue
     const source = await readFile(join(root, file.path), 'utf8').catch(() => '')
+    hashes.set(file.path, digest(source))
+    if (!SCRIPT_LANGUAGES.has(file.language)) continue
     const from = moduleOf(file.path, layout)
     for (const target of relativeImports(file.path, source, layout)) {
       const to = moduleOf(target, layout)
@@ -627,7 +637,7 @@ async function readModuleLinks(root: string, layout: Layout): Promise<ModuleLink
       uses.set(from, counts)
     }
   }
-  return { uses }
+  return { uses, hashes }
 }
 
 /** Lines of the project's docs about a folder, or failing that about a file directly in it. */
@@ -647,12 +657,13 @@ function describedIn(docs: string, path: string): string[] {
   return picked.slice(0, 3).map((line) => line.trim().replace(/^(?:#+|[-*+]|\d+[.)])\s+/, ''))
 }
 
-function signatureOf(path: string, layout: Layout): string {
+function signatureOf(path: string, layout: Layout, links: ModuleLinks): string {
+  const fingerprint = (file: string): string => file + ':' + (links.hashes.get(file) ?? '')
   const loose = layout.loose.get(path)
-  if (loose) return moduleSignature(path, loose, [])
+  if (loose) return moduleSignature(path, loose.map((name) => fingerprint(path + '/' + name)), [])
   const folder = layout.folders.get(path)
   const name = (item: string): string => item.slice(path.length + 1)
-  return moduleSignature(path, folder?.files.map(name) ?? [], folder?.folders.map(name) ?? [])
+  return moduleSignature(path, folder?.files.map(fingerprint) ?? [], folder?.folders.map(name) ?? [])
 }
 
 /** What the model is told about a module: the docs on it, what it holds and uses, and an outline of each file. */
@@ -694,6 +705,57 @@ function featureFiles(layout: Layout): Map<string, string> {
   ])
 }
 
+// A startup scan can cover many projects. Run one summary request at a time.
+let summaryQueue = Promise.resolve()
+function askSummary(project: Project, prompt: string): Promise<string | null> {
+  const job = summaryQueue.then(() => stopping ? null : askOnce(project, prompt, SUMMARY_TIMEOUTS))
+  summaryQueue = job.then(() => undefined, () => undefined)
+  return job
+}
+
+const retries = new Map<string, ReturnType<typeof setTimeout>>()
+const retried = new Set<string>()
+const warnings = new Map<string, string>()
+const indexWarning = 'Code index unavailable. Reindex the project to update concepts.'
+const watcherWarning = 'Project watcher stopped. Check folder access and rebuild in Knowledge.'
+
+function warn(project: Project, message: string): void {
+  if (stopping || warnings.get(project.id) === message) return
+  warnings.set(project.id, message)
+  reportVaultError(project, message)
+  if (activeProjectId === project.id) {
+    void readSnapshot(project).then((snapshot) => {
+      if (!stopping && activeProjectId === project.id) emit(snapshot)
+    })
+  }
+}
+
+function resetAttempts(id: string): void {
+  clearTimeout(retries.get(id))
+  retries.delete(id)
+  askedSignatures.delete(id)
+  askedFeatures.delete(id)
+}
+
+function summaryFailed(project: Project): void {
+  if (stopping || retries.has(project.id)) return
+  const retry = !retried.has(project.id)
+  warn(project, retry
+    ? 'Incomplete vault summary. Retrying in one minute.'
+    : 'Incomplete vault summary. Check model access and choose Rebuild in Knowledge.')
+  retries.set(project.id, setTimeout(() => {
+    if (describing.has(project.id)) {
+      retries.delete(project.id)
+      summaryFailed(project)
+      return
+    }
+    resetAttempts(project.id)
+    if (!retry || stopping) return
+    retried.add(project.id)
+    void maintainVaultForProjectId(project.id)
+  }, 60_000))
+}
+
 /**
  * Has the model say what the project does, as features, from what is written about its modules.
  * Asked again when a module is described again.
@@ -710,19 +772,23 @@ function describeFeatures(
   askedFeatures.set(project.id, signature)
   describing.add(project.id)
   const known = new Set(featureFiles(layout).keys())
-  void askOnce(project, featurePrompt(project.name, overview, stored), SUMMARY_TIMEOUTS)
+  void askSummary(project, featurePrompt(project.name, overview, stored))
     .then((raw) => {
       const list = raw ? parseFeatures(raw, known) : []
-      if (list.length === 0) return
+      if (list.length === 0) return summaryFailed(project)
+      if (!retries.has(project.id)) {
+        retried.delete(project.id)
+        if (warnings.get(project.id) !== watcherWarning) warnings.delete(project.id)
+      }
       freshFeatures.set(project.id, { signature, list })
       void maintainVaultForProjectId(project.id)
     })
-    .catch(() => undefined)
+    .catch(() => summaryFailed(project))
     .finally(() => describing.delete(project.id))
 }
 
 /**
- * Has the model describe the modules of the open Knowledge pane's project that changed since it last did, and
+ * Has the model describe the project's changed modules independently of the Knowledge pane, and
  * once none is left, the project's features. Each batch it answers is stored by the run it starts.
  */
 function describeChanged(
@@ -738,14 +804,14 @@ function describeChanged(
   const root = project.path
   const asked = askedSignatures.get(project.id) ?? new Map<string, string>()
   askedSignatures.set(project.id, asked)
-  const signatures = new Map([...layout.noted, ...layout.loose.keys()].map((path) => [path, signatureOf(path, layout)]))
-  // Asked once per change: a module the model skipped or failed on waits for its next change, or the next launch.
+  const signatures = new Map([...layout.noted, ...layout.loose.keys()].map((path) => [path, signatureOf(path, layout, links)]))
+  // Avoid duplicate requests while a retry is pending.
   const changed = [...signatures.keys()].filter((path) => {
     const signature = signatures.get(path)
     return stored.get(path)?.signature !== signature && asked.get(path) !== signature
   })
   if (changed.length === 0) {
-    describeFeatures(project, layout, overview, stored, features)
+    if (!retries.has(project.id)) describeFeatures(project, layout, overview, stored, features)
     return
   }
   for (const path of changed) asked.set(path, signatures.get(path) ?? '')
@@ -753,13 +819,11 @@ function describeChanged(
   void (async () => {
     const groups = batches(await Promise.all(changed.map((path) => readBrief(root, path, layout, links, docs))))
     for (let index = 0; index < groups.length; index++) {
-      // Closing the pane or quitting stops the asking. What wasn't asked yet is asked next time.
-      if (stopping || activeProjectId !== project.id) {
-        for (const brief of groups.slice(index).flat()) asked.delete(brief.path)
-        return
-      }
-      const raw = await askOnce(project, summaryPrompt(project.name, overview, groups[index]), SUMMARY_TIMEOUTS)
+      if (stopping) return
+      const raw = await askSummary(project, summaryPrompt(project.name, overview, groups[index]))
       const described = raw ? parseSummaries(raw, groups[index]) : new Map<string, ModuleSummary>()
+      if (stopping) return
+      if (described.size < groups[index].length) summaryFailed(project)
       if (described.size === 0) continue
       const fresh = freshSummaries.get(project.id) ?? new Map<string, StoredSummary>()
       for (const [path, summary] of described) fresh.set(path, { ...summary, signature: signatures.get(path) ?? '' })
@@ -767,7 +831,7 @@ function describeChanged(
       void maintainVaultForProjectId(project.id)
     }
   })()
-    .catch(() => undefined)
+    .catch(() => summaryFailed(project))
     .finally(() => describing.delete(project.id))
 }
 
@@ -1070,12 +1134,18 @@ async function maintainVaultNow(project: Project): Promise<KnowledgeSnapshot> {
         await rm(summariesPath, { force: true })
       }
       if (fresh) freshSummaries.delete(project.id)
-      if (activeProjectId === project.id) {
-        describeChanged(project, layout, links, docs, orientation.summary, summaries, features)
-      }
+      if (warnings.get(project.id) === indexWarning) warnings.delete(project.id)
+      describeChanged(project, layout, links, docs, orientation.summary, summaries, features)
     }
 
     const files = featureFiles(layout)
+    // An unavailable index is not evidence that the files behind a concept were deleted.
+    if (!indexed && features) {
+      for (const feature of features.list) {
+        for (const file of feature.files) files.set(file, posix(dirname(file)))
+      }
+      warn(project, indexWarning)
+    }
     // A concept none of whose files is left in the project gets no note.
     const concepts = (features?.list ?? []).filter((feature) => feature.files.some((file) => files.has(file)))
     const noted = new Set(concepts.map((feature) => feature.name))
@@ -1218,6 +1288,7 @@ async function maintainVaultNow(project: Project): Promise<KnowledgeSnapshot> {
     if (activeProjectId === project.id) emit(snapshot)
     return snapshot
   } catch (error) {
+    if (!stopping) reportVaultError(project, 'Vault update failed. Check project access and rebuild in Knowledge.')
     const snapshot = emptySnapshot(
       project.id,
       vault,
@@ -1259,6 +1330,10 @@ export async function rebuildKnowledge(projectId: string): Promise<KnowledgeSnap
   const project = projects.find((item) => item.id === projectId)
   // The Notetaker's vault is only read again: nothing is generated in it.
   if (!project) return getKnowledgeSnapshot(projectId)
+  resetAttempts(projectId)
+  retried.delete(projectId)
+  warnings.delete(projectId)
+  watchProjectRoot(project)
   return maintainVault(project)
 }
 
@@ -1420,11 +1495,13 @@ function watchProjectRoot(project: Project): void {
       if (projectWatchers.get(project.id) !== watcher) return
       projectWatchers.delete(project.id)
       projectWatchPaths.delete(project.id)
+      warn(project, watcherWarning)
     })
     projectWatchers.set(project.id, watcher)
     projectWatchPaths.set(project.id, project.path)
+    if (warnings.get(project.id) === watcherWarning) warnings.delete(project.id)
   } catch {
-    /* watch unavailable */
+    warn(project, watcherWarning)
   }
 }
 
@@ -1510,7 +1587,7 @@ export async function setKnowledgeActiveProject(projectId: string | null): Promi
   }
   if (!project.path) return
   if (!existsSync(vaultPath(project.path))) await maintainVault(project)
-  // Opening the pane is when the model describes the modules that changed, so a run looks for them.
+  // Check for changes missed by the filesystem watcher.
   else void maintainVault(project)
   // Another project became active while this one was loading.
   if (activeProjectId !== projectId) return
@@ -1533,6 +1610,8 @@ export function stopKnowledgeWatchers(): void {
 /** At quit. A running job stops before its next write, and a queued or new one fails at its first. */
 export function stopKnowledgeJobs(): void {
   stopping = true
+  for (const timer of retries.values()) clearTimeout(timer)
+  retries.clear()
 }
 
 /** Settles once no job is running or queued, so nothing writes to a vault any more. */

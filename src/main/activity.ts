@@ -277,6 +277,19 @@ function boundFields(sessionId: string | null): Pick<ActivityEvent, 'chatId' | '
   return { chatId: bound?.id ?? null, chatTitle: bound?.title ?? null }
 }
 
+export function reportVaultError(project: { id: string; name: string }, detail: string, chatId: string | null = null): void {
+  emitActivity({
+    kind: 'error',
+    chatId,
+    chatTitle: project.name,
+    sessionId: null,
+    title: `Knowledge vault · ${project.name}`,
+    detail,
+    status: 'error',
+    coalesceKey: `vault:${project.id}:${detail}`
+  })
+}
+
 export function emitNotice(input: {
   chatId: string
   chatTitle: string

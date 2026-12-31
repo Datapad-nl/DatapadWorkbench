@@ -654,7 +654,9 @@ export function GraphPane(): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   /** A failed read or rebuild, shown only for the project it failed for. */
   const [failed, setFailed] = useState<{ projectId: string; message: string } | null>(null)
-  const error = failed && failed.projectId === activeProjectId ? failed.message : null
+  const error = failed && failed.projectId === activeProjectId
+    ? failed.message
+    : snapshot.projectId === activeProjectId ? snapshot.error : null
   const projectIdRef = useRef(activeProjectId)
   projectIdRef.current = activeProjectId
   const project = projects.find((item) => item.id === activeProjectId) ?? null

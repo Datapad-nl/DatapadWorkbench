@@ -12,6 +12,7 @@ const stub = vi.hoisted(() => ({
   sync: vi.fn(),
   files: vi.fn(),
   ask: vi.fn(),
+  error: vi.fn(),
   bots: [] as Array<{ id: string; notetaker?: boolean }>,
   vault: ''
 }))
@@ -27,6 +28,7 @@ vi.mock('./codegraph', () => ({
 }))
 vi.mock('./store', () => ({ listProjects: async () => stub.projects }))
 vi.mock('./askOnce', () => ({ askOnce: stub.ask }))
+vi.mock('./activity', () => ({ reportVaultError: stub.error }))
 vi.mock('./bots', () => ({ listBots: async () => stub.bots, notetakerVaultPath: () => stub.vault }))
 
 let root = ''
@@ -95,6 +97,7 @@ beforeEach(async () => {
   stub.sync.mockReset().mockResolvedValue(undefined)
   stub.files.mockReset().mockResolvedValue(null)
   stub.ask.mockReset().mockResolvedValue(null)
+  stub.error.mockReset()
   stub.bots = []
   stub.vault = `${root}-vault`
 })
@@ -332,7 +335,7 @@ describe('module descriptions', () => {
       interval: 50
     })
 
-  it('come from the model while the Knowledge pane is open, for each module and the files in it', async () => {
+  it('describes modules and files in the background without opening Knowledge', async () => {
     await indexFiles({
       'src/main/config.ts': "import type { T } from '../shared/types'\n/** Reads the config. */\nexport function readConfig(): T {\n}\n",
       'src/shared/types.ts': 'export type T = 1\n'
@@ -340,9 +343,6 @@ describe('module descriptions', () => {
     stub.ask.mockResolvedValue(reply)
     const knowledge = await load()
     await knowledge.maintainVault(project)
-    expect(stub.ask).not.toHaveBeenCalled()
-
-    await knowledge.setKnowledgeActiveProject('p1')
     await describedMain()
     // Lets the run that wrote it finish.
     await knowledge.maintainVault(project)
@@ -393,7 +393,18 @@ describe('module descriptions', () => {
     knowledge.stopKnowledgeWatchers()
   })
 
-  it('are not asked for again after a reply without them, until the module changes', async () => {
+  it('refreshes a module when file contents change without a rename', async () => {
+    await indexFiles({ 'src/main/config.ts': 'export const limit = 1' })
+    stub.ask.mockResolvedValue(reply)
+    const knowledge = await load()
+    await knowledge.maintainVault(project)
+    await describedMain()
+    await writeFile(join(root, 'src/main/config.ts'), 'export const limit = 2')
+    await knowledge.maintainVault(project)
+    await vi.waitFor(() => expect(modulePrompts()).toHaveLength(2))
+  })
+
+  it('reports an invalid reply and allows immediate manual retry without a request loop', async () => {
     await indexFiles({ 'src/main/config.ts': '' })
     stub.ask.mockResolvedValue('Sorry, no.')
     const knowledge = await load()
@@ -403,6 +414,10 @@ describe('module descriptions', () => {
     await knowledge.maintainVault(project)
     expect(stub.ask).toHaveBeenCalledTimes(1)
     expect(existsSync(join(root, 'knowledge', 'generated', '.summaries.json'))).toBe(false)
+    expect(stub.error).toHaveBeenCalledWith(project, expect.stringContaining('Retrying'))
+    stub.ask.mockResolvedValue(reply)
+    await knowledge.rebuildKnowledge(project.id)
+    await describedMain()
     knowledge.stopKnowledgeWatchers()
   })
 })
@@ -492,6 +507,35 @@ describe('concepts', () => {
     await knowledge.maintainVault(project)
     expect(stub.ask).toHaveBeenCalledTimes(2)
     knowledge.stopKnowledgeWatchers()
+  })
+
+  it('keeps concept notes while the index is offline and clears the warning on recovery', async () => {
+    const files = { 'src/main/config.ts': '' }
+    await indexFiles(files)
+    const knowledge = await load()
+    await knowledge.maintainVault(project)
+    await written('Keeps what the user chose.')
+    stub.files.mockResolvedValue(null)
+    expect((await knowledge.maintainVault(project)).error).toContain('Code index unavailable')
+    expect(await generated('concepts/Settings.md')).toContain('Keeps what the user chose.')
+    await indexFiles(files)
+    expect((await knowledge.maintainVault(project)).error).toBeNull()
+  })
+
+  it('automatically retries a failed summary while the pane is closed', async () => {
+    await indexFiles({ 'src/main/config.ts': '' })
+    stub.ask.mockResolvedValueOnce(null)
+    const knowledge = await load()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await knowledge.maintainVault(project)
+      await vi.waitFor(() => expect(stub.error).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await written('Keeps what the user chose.')
+    expect((await knowledge.getKnowledgeSnapshot(project.id)).error).toBeNull()
   })
 
   it('are asked for again once a module is described again', async () => {

@@ -98,6 +98,7 @@ import { clearGrokPlanApproval, grokBuildSignedIn, readGrokPlan } from './sessio
 import { chatWorkingDir, isolateChatIfNeeded } from './git'
 import { designContext } from './design'
 import { projectSessionRules } from './intake'
+import { rememberTurn, vaultContext } from './vaultMemory'
 import {
   getApiKey,
   getChat,
@@ -1355,7 +1356,8 @@ async function promptTurn(turn: Turn, followUp?: FollowUp): Promise<Chat | null>
       : null
   const handed = carried ?? askedFrom
   const design = isSlashCommand(userText) ? '' : await step(turn, designContext(chat.projectId, chat.id, chat.botId))
-  const cued = [handed, design, moded].filter(Boolean).join('\n\n')
+  const context = project && !isSlashCommand(userText) ? await step(turn, vaultContext(project, chat, userText)) : ''
+  const cued = [handed, context, design, moded].filter(Boolean).join('\n\n')
 
   // From here the agent owns the turn. Nothing is awaited until the prompt is sent.
   turn.phase = 'streaming'
@@ -1399,7 +1401,11 @@ async function promptTurn(turn: Turn, followUp?: FollowUp): Promise<Chat | null>
       : isSlashCommand(userText)
         ? `Ran ${userText.trim().split(/\s/)[0]}`
         : '(empty response)')
-  return saveReply(turn, reply)
+  const saved = await saveReply(turn, reply)
+  if (saved && project && draft && !turn.cancelled && !turn.steered && !isSlashCommand(userText)) {
+    void rememberTurn(project, chat, userText, draft)
+  }
+  return saved
 }
 
 async function saveReply(turn: Turn, content: string): Promise<Chat | null> {
@@ -1722,9 +1728,11 @@ async function runAside(
     const attached = promptForAttachments(promptForBotsMentioned(question, bots), attachments)
     const model = agent === 'workbench' ? await workbenchModelFor(chatId).catch(() => '') : ''
     const emitDelta = emitAsideDelta(chatId, replyId)
+    const context = project ? await vaultContext(project, latest, question) : ''
+    const aside = asidePrompt(attached.text, asideContext(latest, await chatAgentName(agent, model), replyId))
     assembled = await promptIsolated(
       cwd,
-      asidePrompt(attached.text, asideContext(latest, await chatAgentName(agent, model), replyId)),
+      [context, aside].filter(Boolean).join('\n\n'),
       attached.images,
       (chunk) => {
         streamed += chunk
@@ -1741,6 +1749,7 @@ async function runAside(
       if (reply) reply.content = parsed.reply || '(empty response)'
     })
     emitLive({ type: 'aside-done', chatId, chat: done })
+    if (project && !abort.signal.aborted) void rememberTurn(project, latest, question, parsed.reply)
   } catch (error) {
     const parsed = asideEndReply(assembled || streamed, error, errorMessage(error))
     steer = parsed.steer && parsed.reply !== '(stopped)'

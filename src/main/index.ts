@@ -13,6 +13,7 @@ import { attachContextMenu } from './contextMenu'
 import { loadDotEnv } from './env'
 import { setGitActiveProject, stopGitWatchers } from './git'
 import { setKnowledgeActiveProject, stopKnowledgeJobs, stopKnowledgeWatchers } from './knowledge'
+import { stopVaultMemory } from './vaultMemory'
 import {
   startWorktreeReaper,
   stopWorktreeReaper,
@@ -287,6 +288,7 @@ app.on('before-quit', (event) => {
   stopCodegraphJobs()
   killOrphanCodegraphInits()
   stopGitWatchers()
+  stopVaultMemory()
   stopKnowledgeJobs()
   stopKnowledgeWatchers()
   stopUpdater()
