@@ -79,8 +79,9 @@ function parseQuestion(value: unknown): UserQuestion | null {
 /** Where a question's answer goes in an elicitation response. */
 export type AnswerField = {
   key: string
-  /** The free-text companion field ("Other") the Claude adapter adds per question. */
+  /** The adapter's free-text companion field for Other. */
   customKey: string | null
+  customChoice?: string
   /** Option label shown to the user → the value the schema expects. */
   values: Record<string, string>
 }
@@ -88,6 +89,7 @@ export type AnswerField = {
 export type ParsedAsk = { questions: UserQuestion[]; fields: AnswerField[] }
 
 const OPTION_META_KEY = '_claude/askUserQuestionOption'
+const CODEX_OTHER = 'None of the above'
 
 /** Options from `enum`, or from titled `oneOf` / `anyOf` entries, on the field or its array items. */
 function fieldOptions(field: Record<string, unknown>): Pick<UserQuestion, 'options'> & { values: Record<string, string> } {
@@ -118,24 +120,38 @@ function fieldOptions(field: Record<string, unknown>): Pick<UserQuestion, 'optio
 
 function parseElicitation(record: Record<string, unknown>): ParsedAsk {
   const properties = asRecord(asRecord(record.requestedSchema ?? record.schema)?.properties) ?? {}
-  const isCompanion = (key: string): boolean =>
-    key.endsWith('_custom') && asRecord(properties[key.slice(0, -'_custom'.length)]) !== null
-  const keys = Object.keys(properties).filter((key) => asRecord(properties[key]) && !isCompanion(key))
+  // Codex can number note keys to avoid collisions. Use its explicit question link.
+  const companions = new Map<string, string>()
+  for (const [key, property] of Object.entries(properties)) {
+    const codex = asRecord(asRecord(asRecord(property)?._meta)?.codex)
+    if (codex?.role === 'user_note' && typeof codex.questionId === 'string' && asRecord(properties[codex.questionId])) {
+      companions.set(codex.questionId, key)
+    } else if (key.endsWith('_custom') && asRecord(properties[key.slice(0, -'_custom'.length)])) {
+      companions.set(key.slice(0, -'_custom'.length), key)
+    }
+  }
+  const hidden = new Set(companions.values())
+  const keys = Object.keys(properties).filter((key) => asRecord(properties[key]) && !hidden.has(key))
   const questions: UserQuestion[] = []
   const fields: AnswerField[] = []
   for (const key of keys) {
     const field = properties[key] as Record<string, unknown>
     const { options, values } = fieldOptions(field)
+    const customKey = companions.get(key) ?? null
+    const codex = asRecord(asRecord(field._meta)?.codex)
+    const title = asString(field.title)
+    const description = asString(field.description)
+    const customChoice = customKey && codex && values[CODEX_OTHER] === CODEX_OTHER ? CODEX_OTHER : undefined
+    if (customChoice) delete values[customChoice]
     // With one question the adapter puts its text in `message`, not in the field.
     const message = keys.length === 1 ? asString(record.message) : null
     questions.push({
-      question: asString(field.description) ?? message ?? asString(field.title) ?? key,
-      header: asString(field.title),
+      question: (codex ? title : null) ?? description ?? message ?? title ?? key,
+      header: codex ? description : title,
       multiSelect: field.type === 'array',
-      options
+      options: options.filter((option) => option.label !== customChoice)
     })
-    const customKey = `${key}_custom`
-    fields.push({ key, customKey: isCompanion(customKey) ? customKey : null, values })
+    fields.push({ key, customKey, customChoice, values })
   }
   return { questions, fields }
 }
@@ -206,7 +222,10 @@ export function elicitationResult(
     } else if (picks.length > 0 || !toCustom) {
       content[field.key] = picks[0] ?? typed[0] ?? ''
     }
-    if (toCustom) content[field.customKey as string] = typed.join(', ')
+    if (toCustom) {
+      if (field.customChoice && !picks.length) content[field.key] = field.customChoice
+      content[field.customKey as string] = typed.join(', ')
+    }
   })
   return { action: 'accept', content }
 }
